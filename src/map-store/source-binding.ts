@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { errorMessage } from '../util.js';
 import { MAP_MANIFEST, MapStoreError, isMapFile } from './bundle.js';
-import { type MapManifest, readMapManifest } from './manifest.js';
+import { type MapManifest, headSpecMarkedSide, readMapManifest } from './manifest.js';
 
 type SourceBindingSide = {
   expected: string | null;
@@ -132,7 +132,9 @@ const SAME_ENVIRONMENT_NEXT =
 
 function assertCompatibleManifests(before: MapManifest, after: MapManifest): void {
   const diagnostic = (before.spec === MAP_MANIFEST) !== (after.spec === MAP_MANIFEST);
-  if (!diagnostic && before.compatibilityKey !== after.compatibilityKey) {
+  // #1624: one side captured with the other side's spec is the same contract plus a marker; the
+  // pair is compared and read as a spec change (see readSpecChange), never as an ordinary match.
+  if (!diagnostic && before.compatibilityKey !== after.compatibilityKey && !headSpecMarkedSide(before, after)) {
     throw new MapStoreError(
       `maps were captured with different capture compatibility contracts${SAME_ENVIRONMENT_NEXT}`,
     );

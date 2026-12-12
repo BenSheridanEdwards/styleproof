@@ -42,6 +42,7 @@ import {
   workingTreeDirty,
   writeMapManifest,
 } from '../dist/map-store.js';
+import { HEAD_SPEC_ON_BASE_ENV } from '../dist/crawl.js';
 import { CAPTURE_TEST_GREP } from '../dist/runner.js';
 import {
   copyReuseSurfaceArtifacts,
@@ -247,6 +248,11 @@ function suppressPlatformWarning() {
 /** Publish the bundle when asked; returns the exit code (0 also when no upload was requested). */
 async function upload(dirPath) {
   if (!uploadRequested) return 0;
+  // #1624: a capture that ran another commit's spec is not this commit's map; the store never keeps it.
+  if (process.env[HEAD_SPEC_ON_BASE_ENV] === '1') {
+    console.error(`${NAME}: not uploaded: this capture ran another commit's capture spec (${HEAD_SPEC_ON_BASE_ENV})`);
+    return 0;
+  }
   const warning = nonLinuxUploadWarning(process.platform, suppressPlatformWarning());
   if (warning) console.error(warning);
   try {
