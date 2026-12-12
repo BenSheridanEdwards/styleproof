@@ -2521,7 +2521,7 @@ test('one advisory rule for the comment and the status: certify ignores blocking
   const statusStep = actionYml.match(/- name: Set review status[\s\S]*?(?=\n\s{4}#|\n\s{4}- name:)/);
   assert.match(
     statusStep[0],
-    /const advisoryMode = runIsAdvisory\(mode, blocking, process\.env\.STYLEPROOF_REQUIRE_APPROVAL\)/,
+    /const advisoryMode = runIsAdvisory\(mode, blocking, process\.env\.STYLEPROOF_REQUIRE_APPROVAL === 'true'\)/,
   );
 });
 

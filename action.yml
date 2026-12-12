@@ -1531,7 +1531,7 @@ runs:
           const certify = mode === 'certify' && process.env.STYLEPROOF_REQUIRE_APPROVAL !== 'true';
           const { decideReviewStatus, UNTRUSTED_CAPTURE_STATUS_DESCRIPTION, runIsAdvisory } =
             await import(`${process.env.GITHUB_ACTION_PATH}/dist/review-status.js`);
-          const advisoryMode = runIsAdvisory(mode, blocking, process.env.STYLEPROOF_REQUIRE_APPROVAL);
+          const advisoryMode = runIsAdvisory(mode, blocking, process.env.STYLEPROOF_REQUIRE_APPROVAL === 'true');
           // Same-repo: advisory mode is always green; otherwise green when no review is needed
           // or a prior sign-off approved this commit. Fork (untrusted) capture: never green
           // automatically — pending until a maintainer approves, even on zero diff.

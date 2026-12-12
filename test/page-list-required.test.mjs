@@ -107,7 +107,7 @@ function generatedJob(gate, layout = 'single') {
 }
 
 /** One pull request's run in `mode`: what the status, the comment and report.json say. */
-async function run(mode, maps = {}, { config = 'export default {};\n', layout = 'single' } = {}) {
+async function run(mode, maps = {}, { config = 'export default {};\n', layout = 'single', inputs: extra = {} } = {}) {
   const gate = mode === 'migration' ? 'review-gate' : mode;
   const work = mkTmp('styleproof-page-list-');
   const runnerTemp = runnerTempDir();
@@ -132,6 +132,7 @@ async function run(mode, maps = {}, { config = 'export default {};\n', layout = 
     const inputs = Object.fromEntries(
       Object.entries(step.with).map(([name, value]) => [name, resolveExpressions(String(value), values)]),
     );
+    Object.assign(inputs, extra);
     if (mode === 'migration') {
       inputs.mode = 'migration';
       delete inputs['require-approval'];
@@ -179,6 +180,7 @@ async function run(mode, maps = {}, { config = 'export default {};\n', layout = 
       state: result.outputs('verdict', 'state'),
       failed: result.failed,
       status: api.statuses[0],
+      statuses: api.statuses,
       comment: api.comments.at(-1)?.body ?? '',
       report: fs.existsSync(reportJson) ? JSON.parse(fs.readFileSync(reportJson, 'utf8')) : {},
       log: result.log,
@@ -320,6 +322,33 @@ for (const layout of ['single', 'split']) {
     else assert.equal(result.status, undefined, 'certify sets no status from pull_request, as on main');
   });
 }
+
+// Second review of #1630: the status step keeps main's exact comparison of `require-approval`
+// (`=== 'true'`), so certify with `blocking: 'advisory'` and `require-approval: TRUE` stays red as on
+// main. Only the comment step reads it case-insensitively.
+for (const requireApproval of ['TRUE', 'True'])
+  test(`certify with blocking advisory and require-approval '${requireApproval}': the status fails as on main`, async () => {
+    const result = await run(
+      'certify',
+      { declared: true },
+      {
+        config: "export default { blocking: 'advisory' };\n",
+        layout: 'split',
+        inputs: { 'require-approval': requireApproval },
+      },
+    );
+    assert.equal(result.state, 'STYLE_REVIEW_REQUIRED', result.log);
+    assert.deepEqual(
+      [result.status?.state, result.status?.description],
+      ['failure', 'Style changes detected — certify mode fails on any diff'],
+      result.log,
+    );
+    // No step posts a green status on the way, not even one a later step overrides.
+    assert.deepEqual(
+      result.statuses.filter((status) => status.state === 'success'),
+      [],
+    );
+  });
 
 // Second review of #1623: the note on pages the base had and this run no longer has was unbounded. A
 // base of 451 pages and a head of one built a comment over GitHub's 65,536 characters, so none was
