@@ -2634,3 +2634,80 @@ test('styleproof-init: a kept crawl spec without a page list gets the step when 
     rmTmp(root);
   }
 });
+
+// #1623, second review: a default install writes `blocking: 'advisory'` into the config. Review-gate
+// with that line is advisory, so its comment carries no page list: the step says to remove the line
+// first, naming the file and the line, on --upgrade and --check. Certify ignores `blocking`, so its
+// step is unchanged.
+test('styleproof-init: a review-gate step names the blocking advisory line to remove first; certify does not', () => {
+  const root = mkTmp();
+  try {
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { build: 'true', start: 'true' } }));
+    assert.equal(runInit(root, []).status, 0, 'a default install');
+    const config = readFile(root, 'styleproof.config.ts');
+    const line = config.split('\n').findIndex((entry) => /^\s*blocking:\s*'advisory'/.test(entry)) + 1;
+    assert.ok(line > 0, `the default config sets blocking: 'advisory':\n${config}`);
+    const first = `First remove blocking: 'advisory' from styleproof.config.ts (line ${line}): until then the run is`;
+    for (const args of [
+      ['--upgrade', '--mode', 'review-gate'],
+      ['--check', '--mode', 'review-gate'],
+    ]) {
+      const res = runInit(root, args);
+      const step = res.stdout.slice(res.stdout.search(PAGE_LIST_STEP));
+      assert.match(step, /^Required next step \(review-gate needs a page list\):\n {2}First remove/, args.join(' '));
+      assert.ok(step.includes(first), `${args.join(' ')}: ${step}`);
+      assert.ok(step.includes('advisory and its comment does not carry the page list. Then:'), step);
+    }
+    const certify = runInit(root, ['--upgrade', '--mode', 'certify']);
+    assert.match(certify.stdout, /Required next step \(certify needs a page list\):/);
+    assert.doesNotMatch(certify.stdout, /First remove blocking/);
+  } finally {
+    rmTmp(root);
+  }
+});
+
+test('styleproof-init: a fresh review-gate install that keeps a config with blocking advisory names it too', () => {
+  const root = mkTmp();
+  try {
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { build: 'true', start: 'true' } }));
+    fs.writeFileSync(path.join(root, 'styleproof.config.ts'), "export default {\n  blocking: 'advisory',\n};\n");
+    const res = runInit(root, ['--mode', 'review-gate']);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.equal(readFile(root, 'styleproof.config.ts'), "export default {\n  blocking: 'advisory',\n};\n", 'kept');
+    assert.ok(
+      res.stdout.includes(
+        "First remove blocking: 'advisory' from styleproof.config.ts (line 2): until then the run is",
+      ),
+      res.stdout,
+    );
+  } finally {
+    rmTmp(root);
+  }
+});
+
+// #1623, second review: a spec that declares its pages in another form must not get the block.
+test('styleproof-init: a crawl spec that declares expected as shorthand or a quoted key gets no page-list step', () => {
+  for (const [form, declaration] of [
+    ['shorthand', "const expected = ['index'];\n", '  expected,\n'],
+    ['single-quoted key', '', "  'expected': ['index'],\n"],
+    ['double-quoted key', '', '  "expected": ["index"],\n'],
+  ].map(([label, before, line]) => [label, { before, line }])) {
+    const root = mkTmp();
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ scripts: { build: 'true', start: 'true' } }));
+      assert.equal(runInit(root, ['--mode', 'review-gate']).status, 0);
+      const specFile = path.join(root, 'e2e', 'styleproof.spec.ts');
+      const spec = fs.readFileSync(specFile, 'utf8');
+      fs.writeFileSync(
+        specFile,
+        spec
+          .replace('defineCrawlCapture({', `${declaration.before}defineCrawlCapture({`)
+          .replace("  from: '/',\n", `  from: '/',\n${declaration.line}`),
+      );
+      const res = runInit(root, ['--check', '--mode', 'review-gate']);
+      assert.doesNotMatch(res.stdout, PAGE_LIST_STEP, form);
+    } finally {
+      rmTmp(root);
+    }
+  }
+});

@@ -15,7 +15,7 @@ import { detectPackageManager } from './package-manager.mjs';
 import { defineCli, errorMessage, fail, gitOutput } from './cli.mjs';
 import { ensureGitignoreLines, generatedPathState, readRegularTextFile, writeFileSafe } from './init/files.mjs';
 import { findStyleProofHooks, reportObsoleteHooks, retireObsoleteHooks } from './init/obsolete-hooks.mjs';
-import { pageListStepLines } from './init/page-list-step.mjs';
+import { advisoryBlockingLine, pageListStepLines } from './init/page-list-step.mjs';
 import {
   APPROVE_WORKFLOW,
   PACKAGE_MANAGERS,
@@ -351,7 +351,13 @@ if (opts.check) {
     if (state === 'missing' || state === 'stale') stale++;
   }
   stale += reportObsoleteHooks();
-  for (const line of pageListStepLines(specPath, readRegularTextFile(specPath), scaffold.gate)) console.log(line);
+  for (const line of pageListStepLines(
+    specPath,
+    readRegularTextFile(specPath),
+    scaffold.gate,
+    advisoryBlockingLine(process.cwd()),
+  ))
+    console.log(line);
   if (stale) {
     console.log(
       `\n${stale} machine-owned file(s) differ from this styleproof release — run: styleproof-init --upgrade`,
@@ -382,7 +388,13 @@ if (opts.upgrade) {
   }
   retireObsoleteHooks();
   console.log('\nmachine-owned files now match this styleproof release (spec and playwright config untouched)');
-  for (const line of pageListStepLines(specPath, readRegularTextFile(specPath), scaffold.gate)) console.log(line);
+  for (const line of pageListStepLines(
+    specPath,
+    readRegularTextFile(specPath),
+    scaffold.gate,
+    advisoryBlockingLine(process.cwd()),
+  ))
+    console.log(line);
   process.exit(0);
 }
 
@@ -716,4 +728,10 @@ console.log('  branch (--storage branch) or job-local dirs — committed maps bl
 console.log('  force cross-PR rebases.');
 if (!touched.length) console.log('\nnothing to write — project already scaffolded.');
 // Last, so it is the one thing a user reads after the install (#1623).
-for (const line of pageListStepLines(specPath, readRegularTextFile(specPath), scaffold.gate)) console.log(line);
+for (const line of pageListStepLines(
+  specPath,
+  readRegularTextFile(specPath),
+  scaffold.gate,
+  advisoryBlockingLine(process.cwd()),
+))
+  console.log(line);
