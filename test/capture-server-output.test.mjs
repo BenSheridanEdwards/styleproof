@@ -216,18 +216,12 @@ test('captureServerOutput: redirects an unset stdout; leaves every config choice
     ['DEBUG=pw:*', { command: 'a' }, { platform: 'linux', debug: 'pw:*' }],
     [
       'gracefulShutdown in the config',
-      { command: 'a 2>&1', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } },
+      [{ command: 'a 2>&1', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } }, { command: 'b' }],
       posix,
     ],
   ]) {
     assert.equal(captureServerOutput(webServer, file, options), webServer, why);
   }
-  // #1621: a server that sets gracefulShutdown goes to Playwright as the very object configured; the
-  // other servers in that config are wrapped as usual.
-  const graceful = { command: 'a 2>&1', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } };
-  const mixed = captureServerOutput([graceful, { command: 'b' }], file, posix);
-  assert.equal(mixed[0], graceful);
-  assert.equal(mixed[1].command, "(\nb\n) >> '/tmp/it'\\''s out.log'");
   // StyleProof's coverage adds gracefulShutdown to a single program; the config did not set it.
   const instrumented = { command: 'node server.mjs', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } };
   assert.equal(
@@ -521,7 +515,7 @@ for (const [name, command, extra, expected] of [
 // output is not kept. When it fails to start, or is not ready in time, the capture says so and how to
 // see that output, in one line after Playwright's own; everything else reads as on main.
 const POINTER =
-  "styleproof-map: a server that sets `gracefulShutdown` runs exactly as configured, so its standard output is not shown here. If it is the one that did not start or was not ready in time, add `stdout: 'pipe'` to its `webServer` entry and run again with a reporter that prints to the terminal (`list`, `line` or `dot`) and without `quiet: true`: Playwright then prints that output.";
+  "styleproof-map: this config has a server that sets `gracefulShutdown`, so its servers run exactly as configured and their standard output is not shown here. To see it, add `stdout: 'pipe'` to the `webServer` entry that did not start or was not ready in time, and run again with a reporter that prints to the terminal (`list`, `line` or `dot`) and without `quiet: true`: Playwright then prints that output.";
 
 for (const [name, options] of [
   ['fails to start', { failure: 'start' }],
@@ -568,6 +562,16 @@ test('markLeftAsConfigured: marks a gracefulShutdown server with no stdout of it
       ['gracefulShutdown, no stdout', graceful, '', true],
       ['one of two', [{ command: 'b' }, graceful], '', true],
       ['its own stdout', { ...graceful, stdout: 'pipe' }, '', false],
+      ['its own stdout, another server without', [{ ...graceful, stdout: 'pipe' }, { command: 'b' }], '', true],
+      [
+        'every server with its own stdout',
+        [
+          { ...graceful, stdout: 'pipe' },
+          { command: 'b', stdout: 'pipe' },
+        ],
+        '',
+        false,
+      ],
       ['no gracefulShutdown', { command: 'a' }, '', false],
       ['DEBUG prints it', graceful, 'pw:webserver', false],
     ]) {
@@ -583,12 +587,14 @@ test('markLeftAsConfigured: marks a gracefulShutdown server with no stdout of it
   }
 });
 
-// Two servers, one wrapped and one left as configured: the wrapped one's last lines and the pointer both
-// appear, and the pointer stays true because it does not claim which server failed.
-test('a config with a wrapped server and a gracefulShutdown one shows both the tail and the pointer', async (t) => {
-  const dir = mkNonGitTmp('styleproof-server-mixed-');
+// Two servers, one of them with `gracefulShutdown`: as on main, neither is wrapped, so a failed start
+// shows main's lines and then only the pointer, whichever server failed, and nothing claims anything
+// about a server's output. Following the pointer (adding `stdout: 'pipe'` to the failing entry) shows
+// that server's own error.
+async function twoServers(t, { failing, gracefulFirst, pipeFailing = false }) {
+  const dir = mkNonGitTmp('styleproof-server-two-');
   t.after(() => rmTmp(dir));
-  const [first, second] = [await freePort(), await freePort()];
+  const ports = [await freePort(), await freePort()];
   fs.writeFileSync(path.join(dir, 'package.json'), '{}');
   fs.mkdirSync(path.join(dir, 'node_modules/@playwright'), { recursive: true });
   fs.symlinkSync(
@@ -602,20 +608,29 @@ test('a config with a wrapped server and a gracefulShutdown one shows both the t
     "import { test } from '@playwright/test';\ntest('styleproof capture 1', async () => {});\n",
   );
   fs.writeFileSync(
-    path.join(dir, 'up.mjs'),
-    `import http from 'node:http'; http.createServer((_q, r) => r.end('ok')).listen(${first}, '127.0.0.1');\n`,
-  );
-  fs.writeFileSync(
-    path.join(dir, 'broken.mjs'),
-    "console.log('Error: cannot resolve ./tokens.css'); process.exit(1);\n",
+    path.join(dir, 'srv.mjs'),
+    `import http from 'node:http';
+const [name, port, mode] = process.argv.slice(2);
+for (let i = 1; i <= 3; i += 1) console.log(name + ' build step ' + i);
+if (mode === 'fail') { console.log(name + ' Error: cannot resolve ./tokens.css'); console.error(name + ' Broken build'); process.exit(1); }
+http.createServer((_q, r) => r.end('ok')).listen(Number(port), '127.0.0.1');
+`,
   );
   const node = JSON.stringify(`"${process.execPath}"`).slice(1, -1);
+  const entry = (name, index, graceful) =>
+    `{ command: '${node} srv.mjs ${name} ${ports[index]} ${failing === name ? 'fail' : 'up'}', url: 'http://127.0.0.1:${ports[index]}/'${graceful ? ", gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 }" : ''}${pipeFailing && failing === name ? ", stdout: 'pipe'" : ''} }`;
+  const [first, second] = gracefulFirst
+    ? [
+        ['G', true],
+        ['W', false],
+      ]
+    : [
+        ['W', false],
+        ['G', true],
+      ];
   fs.writeFileSync(
     path.join(dir, 'playwright.styleproof.config.ts'),
-    `export default { testDir: './e2e', webServer: [
-  { command: '${node} up.mjs', url: 'http://127.0.0.1:${first}/', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } },
-  { command: '${node} broken.mjs', url: 'http://127.0.0.1:${second}/' },
-] };`,
+    `export default { testDir: './e2e', webServer: [${entry(first[0], 0, first[1])}, ${entry(second[0], 1, second[1])}] };`,
   );
   const result = spawnSync(process.execPath, [path.join(root, 'bin/styleproof-map.mjs')], {
     cwd: dir,
@@ -623,8 +638,23 @@ test('a config with a wrapped server and a gracefulShutdown one shows both the t
     encoding: 'utf8',
     timeout: CLI_SPAWN_TIMEOUT_MS,
   });
-  const output = stripVTControlCharacters(`${result.stdout}${result.stderr}`);
-  assert.equal(result.status, 1, output);
-  assert.match(output, /\[WebServer\] Error: cannot resolve \.\/tokens\.css/);
-  assert.ok(output.trimEnd().endsWith(POINTER), output);
-});
+  return { status: result.status, output: stripVTControlCharacters(`${result.stdout}${result.stderr}`) };
+}
+
+for (const gracefulFirst of [true, false])
+  for (const failing of ['G', 'W']) {
+    const order = gracefulFirst ? 'gracefulShutdown server first' : 'gracefulShutdown server second';
+    const which = failing === 'G' ? 'the gracefulShutdown server fails' : 'the other server fails';
+    test(`two servers, ${order}, ${which}: main's lines and only the pointer`, async (t) => {
+      const { status, output } = await twoServers(t, { failing, gracefulFirst });
+      assert.equal(status, 1, output);
+      assert.match(output, new RegExp(`\\[WebServer\\] ${failing} Broken build`));
+      assert.ok(output.trimEnd().endsWith(POINTER), output);
+      assert.equal(output.split(POINTER).length, 2, 'one pointer');
+      assert.doesNotMatch(output, /the server command|its own error|printed nothing|build step|tokens\.css/);
+    });
+    test(`two servers, ${order}, ${which}: stdout: 'pipe' on the failing entry shows its error`, async (t) => {
+      const { output } = await twoServers(t, { failing, gracefulFirst, pipeFailing: true });
+      assert.match(output, new RegExp(`\\[WebServer\\] ${failing} Error: cannot resolve \\./tokens\\.css`));
+    });
+  }

@@ -68,14 +68,11 @@ function webServerDebugEnabled(debug: string | undefined): boolean {
  * Windows, whose shell is left as it is.
  *
  * A server whose configured `gracefulShutdown` (`configured`, the config before StyleProof's own
- * coverage settings) is set is left exactly as configured: Playwright then signals the command's
- * process group and waits for its pipes to close, and only the command itself, unwrapped, stops
- * exactly as it does without StyleProof (#1620 review). Its standard output is therefore not kept;
- * when it has none of its own (`stdout`), the run marks that (`leftAsConfiguredMarker`) so a failed
- * start says how to see it (#1621). Other servers in the same config are wrapped as usual: without
- * `gracefulShutdown` Playwright kills the group outright, which the wrap does not change.
- * StyleProof's coverage adds a `gracefulShutdown` only to a single program with no redirect, which
- * keeps Playwright's pipes itself, so wrapping it stops as before.
+ * coverage settings) is set is left as it is too: Playwright then signals the command's process
+ * group and waits for its pipes to close, and only the command itself, unwrapped, stops exactly as
+ * it does without StyleProof (#1620 review). Without it Playwright kills the group outright, which
+ * the wrap does not change. StyleProof's coverage adds a `gracefulShutdown` only to a single
+ * program with no redirect, which keeps Playwright's pipes itself, so wrapping it stops as before.
  */
 export function captureServerOutput<T>(
   webServer: T,
@@ -87,40 +84,38 @@ export function captureServerOutput<T>(
   }: { configured?: unknown; platform?: string; debug?: string } = {},
 ): T {
   const servers = (Array.isArray(webServer) ? webServer : [webServer]) as unknown[];
+  const options = servers.filter((server): server is WebServerOptions => typeof server === 'object' && server !== null);
   const configuredServers = (Array.isArray(configured) ? configured : [configured]) as unknown[];
-  const entries = servers.flatMap((server, index) =>
-    typeof server === 'object' && server !== null
-      ? [{ server: server as WebServerOptions, graceful: setsGracefulShutdown(configuredServers[index]) }]
-      : [],
-  );
   const unchanged =
     platform === 'win32' ||
+    configuredServers.some(
+      (server) =>
+        typeof server === 'object' && server !== null && (server as WebServerOptions).gracefulShutdown !== undefined,
+    ) ||
     webServerDebugEnabled(debug) ||
-    entries.length === 0 ||
-    entries.every(({ graceful }) => graceful) ||
-    entries.some(
-      ({ server }) =>
+    options.length === 0 ||
+    options.some(
+      (server) =>
         typeof server.command !== 'string' || server.stdout !== undefined || server.wait?.stdout !== undefined,
     );
   if (unchanged) return webServer;
   const quotedFile = `'${outputFile.replaceAll("'", "'\\''")}'`;
   // A newline before the closing parenthesis ends any trailing comment in the command.
-  const redirected = entries.map(({ server, graceful }) =>
-    graceful ? server : { ...server, command: `(\n${String(server.command)}\n) >> ${quotedFile}` },
-  );
+  const redirected = options.map((server) => ({
+    ...server,
+    command: `(\n${String(server.command)}\n) >> ${quotedFile}`,
+  }));
   return (Array.isArray(webServer) ? redirected : redirected[0]) as T;
 }
 
-const setsGracefulShutdown = (server: unknown): boolean =>
-  typeof server === 'object' && server !== null && (server as WebServerOptions).gracefulShutdown !== undefined;
-
-/** The file that says a `gracefulShutdown` server ran as configured with no `stdout` of its own. */
+/** The file that says a config with a `gracefulShutdown` server ran as configured, with output Playwright does not print. */
 export const leftAsConfiguredMarker = (outputFile: string): string => `${outputFile}.left-as-configured`;
 
 /**
  * Inside the capture's Playwright config, next to {@link captureServerOutput}: when a server whose
- * config sets `gracefulShutdown` has no `stdout` of its own and `DEBUG` does not print its output,
- * write {@link leftAsConfiguredMarker}, so a failed start says how to see that output (#1621).
+ * config sets `gracefulShutdown` leaves the whole config as configured, and at least one server has
+ * no `stdout` of its own (so Playwright does not print its output) and `DEBUG` does not print it
+ * either, write {@link leftAsConfiguredMarker}, so a failed start says how to see that output (#1621).
  * Writes nothing else and changes no config.
  */
 export function markLeftAsConfigured(
@@ -128,10 +123,13 @@ export function markLeftAsConfigured(
   outputFile: string,
   { debug = process.env.DEBUG }: { debug?: string } = {},
 ): boolean {
-  const servers = (Array.isArray(configured) ? configured : [configured]) as unknown[];
+  const servers = (Array.isArray(configured) ? configured : [configured]).filter(
+    (server): server is WebServerOptions => typeof server === 'object' && server !== null,
+  );
   const left =
     !webServerDebugEnabled(debug) &&
-    servers.some((server) => setsGracefulShutdown(server) && (server as WebServerOptions).stdout === undefined);
+    servers.some((server) => server.gracefulShutdown !== undefined) &&
+    servers.some((server) => server.stdout === undefined);
   if (left) fs.writeFileSync(leftAsConfiguredMarker(outputFile), '');
   return left;
 }
@@ -199,10 +197,10 @@ function wrappedServerLines(outputFile: string, command: string, failure: 'start
   ];
 }
 
-/** The pointer for a `gracefulShutdown` server that ran as configured (#1621). */
+/** The pointer for a config left as configured because a server sets `gracefulShutdown` (#1621). */
 const leftAsConfiguredLine = (command: string): string =>
-  `${command}: a server that sets \`gracefulShutdown\` runs exactly as configured, so its standard output is not shown here. ` +
-  "If it is the one that did not start or was not ready in time, add `stdout: 'pipe'` to its `webServer` entry and run again " +
+  `${command}: this config has a server that sets \`gracefulShutdown\`, so its servers run exactly as configured and their standard output is not shown here. ` +
+  "To see it, add `stdout: 'pipe'` to the `webServer` entry that did not start or was not ready in time, and run again " +
   'with a reporter that prints to the terminal (`list`, `line` or `dot`) and without `quiet: true`: Playwright then prints that output.\n';
 
 /**

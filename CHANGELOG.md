@@ -9,17 +9,16 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- A capture whose server sets `gracefulShutdown` and fails to start, or is not ready in time, now says
-  how to see that server's own output
-  ([#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621)). Such a server still runs
-  exactly as configured, so its standard output is not shown: keeping it would mean wrapping the command
-  or filtering Playwright's output, and either can change a run whose server starts. After Playwright's
-  own lines, the capture prints one line saying so, and that adding `stdout: 'pipe'` to that server's
-  `webServer` entry shows its output on the next run, with a reporter that prints to the terminal
-  (`list`, `line` or `dot`) and without `quiet: true`. It appears only when such a server has no
-  `stdout` of its own and `DEBUG` does not already print its output. Other servers in the same config are now wrapped as usual, so their last
-  output lines still show; before, one `gracefulShutdown` server left every server in the config
-  unwrapped. A run whose server starts prints exactly what it did before.
+- A capture whose config has a server that sets `gracefulShutdown` now says how to see a server's own
+  output when a server fails to start or is not ready in time
+  ([#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621)). Such a config still runs
+  exactly as configured, so its servers' standard output is not shown: keeping it would mean wrapping the
+  command, which changes how it stops, or filtering Playwright's output, which can change a run whose
+  server starts. After Playwright's own lines, the capture prints one line saying so, and that adding
+  `stdout: 'pipe'` to the `webServer` entry that did not start shows its output on the next run, with a
+  reporter that prints to the terminal (`list`, `line` or `dot`) and without `quiet: true`. It appears
+  only when at least one server has no `stdout` of its own and `DEBUG` does not already print its
+  output. A run whose server starts prints exactly what it did before.
 - **A pull request whose capture spec differs from the base's now gets a report, and a person's yes in
   every gating mode** ([#1624](https://github.com/BenSheridanEdwards/StyleProof/issues/1624)). Who is
   affected: any pull request that changed `e2e/styleproof.spec.ts` (or the configured spec), in every
