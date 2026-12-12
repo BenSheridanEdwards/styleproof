@@ -196,6 +196,11 @@ breaks. Ordered by what a user meets first.
 
 ## In progress
 
+- [#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621): a capture whose server sets
+  `gracefulShutdown` and fails to start points at `stdout: 'pipe'`; the server runs exactly as configured.
+  The first attempt held the server's output and was dropped after its independent review. Branch
+  `fix/1621-graceful-output-tail`.
+
 - A pull request that edits the capture spec gets a report instead of failing with "maps were captured
   with different capture compatibility contracts" (#1624). `styleproof-ci` captures both sides with the pull
   request's spec when the spec's bytes differ from the base's, says so in the capture log and at the top of

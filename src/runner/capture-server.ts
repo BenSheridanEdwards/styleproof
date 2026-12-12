@@ -108,6 +108,32 @@ export function captureServerOutput<T>(
   return (Array.isArray(webServer) ? redirected : redirected[0]) as T;
 }
 
+/** The file that says a config with a `gracefulShutdown` server ran as configured, with output Playwright does not print. */
+export const leftAsConfiguredMarker = (outputFile: string): string => `${outputFile}.left-as-configured`;
+
+/**
+ * Inside the capture's Playwright config, next to {@link captureServerOutput}: when a server whose
+ * config sets `gracefulShutdown` leaves the whole config as configured, and at least one server has
+ * no `stdout` of its own (so Playwright does not print its output) and `DEBUG` does not print it
+ * either, write {@link leftAsConfiguredMarker}, so a failed start says how to see that output (#1621).
+ * Writes nothing else and changes no config.
+ */
+export function markLeftAsConfigured(
+  configured: unknown,
+  outputFile: string,
+  { debug = process.env.DEBUG }: { debug?: string } = {},
+): boolean {
+  const servers = (Array.isArray(configured) ? configured : [configured]).filter(
+    (server): server is WebServerOptions => typeof server === 'object' && server !== null,
+  );
+  const left =
+    !webServerDebugEnabled(debug) &&
+    servers.some((server) => server.gracefulShutdown !== undefined) &&
+    servers.some((server) => server.stdout === undefined);
+  if (left) fs.writeFileSync(leftAsConfiguredMarker(outputFile), '');
+  return left;
+}
+
 /** C0 and C1 control characters other than tab: a terminal or log viewer may act on them. */
 function isControlCharacter(character: string): boolean {
   const code = character.codePointAt(0) ?? 0;
@@ -154,6 +180,29 @@ function serverOutputTailOf(outputFile: string): { lines: string[]; total: numbe
   }
 }
 
+/** The wrapped servers' last output lines and the pointer to them, or nothing when none was wrapped. */
+function wrappedServerLines(outputFile: string, command: string, failure: 'start' | 'timeout'): string[] {
+  const tail = serverOutputTailOf(outputFile);
+  if (!tail) return [];
+  const what =
+    failure === 'timeout' ? 'the server command was not ready before its timeout' : 'the server command did not start';
+  if (tail.total === 0) return [`${command}: ${what} and printed nothing on its standard output\n`];
+  const lines = `line${tail.total === 1 ? '' : 's'}`;
+  const shown =
+    tail.lines.length < tail.total ? `last ${tail.lines.length} of ${tail.total} ${lines}` : `${tail.total} ${lines}`;
+  return [
+    `${command}: the server command's output (${shown}):\n`,
+    ...tail.lines.map((line) => `[WebServer] ${printableServerLine(line)}\n`),
+    `${command}: ${what}; its own error is in its output above.\n`,
+  ];
+}
+
+/** The pointer for a config left as configured because a server sets `gracefulShutdown` (#1621). */
+const leftAsConfiguredLine = (command: string): string =>
+  `${command}: this config has a server that sets \`gracefulShutdown\`, so its servers run exactly as configured and their standard output is not shown here. ` +
+  "To see it, add `stdout: 'pipe'` to the `webServer` entry that did not start or was not ready in time, and run again " +
+  'with a reporter that prints to the terminal (`list`, `line` or `dot`) and without `quiet: true`: Playwright then prints that output.\n';
+
 /**
  * The capture side of {@link captureServerOutput}: `see` notes Playwright's own report that the
  * server did not start or was not ready in time, and `failureLines` gives what to print once the
@@ -170,23 +219,9 @@ export function serverOutputTail(outputFile: string) {
     },
     failureLines(command: string): string[] {
       if (!failure) return [];
-      const tail = serverOutputTailOf(outputFile);
-      if (!tail) return [];
-      const what =
-        failure === 'timeout'
-          ? 'the server command was not ready before its timeout'
-          : 'the server command did not start';
-      if (tail.total === 0) return [`${command}: ${what} and printed nothing on its standard output\n`];
-      const lines = `line${tail.total === 1 ? '' : 's'}`;
-      const shown =
-        tail.lines.length < tail.total
-          ? `last ${tail.lines.length} of ${tail.total} ${lines}`
-          : `${tail.total} ${lines}`;
-      return [
-        `${command}: the server command's output (${shown}):\n`,
-        ...tail.lines.map((line) => `[WebServer] ${printableServerLine(line)}\n`),
-        `${command}: ${what}; its own error is in its output above.\n`,
-      ];
+      const lines = wrappedServerLines(outputFile, command, failure);
+      // A server left as configured kept its output to itself: say how to see it, whichever server failed.
+      return fs.existsSync(leftAsConfiguredMarker(outputFile)) ? [...lines, leftAsConfiguredLine(command)] : lines;
     },
   };
 }
