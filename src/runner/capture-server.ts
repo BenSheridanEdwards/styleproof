@@ -129,16 +129,24 @@ export type ServerOutputHold = { mark: string; reporter?: unknown };
  *  reporter, which may do anything with it. */
 const HOLDING_REPORTERS = new Set(['dot', 'list', 'github', 'junit', 'html', 'null']);
 
-/** True when every reporter (a config `reporter` or a `--reporter` value) is one that holding can keep out of every output. */
-export function reportersHoldServerOutput(reporter: unknown): boolean {
+/**
+ * True when every reporter (a config `reporter` or a `--reporter` value) is one that holding can keep
+ * out of every output. When none of them writes to the terminal (html, null, github outside GitHub
+ * Actions, a file-only json or junit), Playwright adds one of its own: `dot` with `CI` set, which
+ * holding keeps as it is, and `line` with `CI` unset, which it cannot. Only `dot` or `list` named, or
+ * `CI` set, rules `line` out.
+ */
+export function reportersHoldServerOutput(reporter: unknown, ci: string | undefined = process.env.CI): boolean {
   if (reporter === undefined) return true;
-  const names =
+  const names = (
     typeof reporter === 'string'
       ? reporter.split(',')
       : Array.isArray(reporter)
         ? reporter.map((entry: unknown) => (Array.isArray(entry) ? entry[0] : entry))
-        : [reporter];
-  return names.every((name) => typeof name === 'string' && HOLDING_REPORTERS.has(name.trim()));
+        : [reporter]
+  ).map((name) => (typeof name === 'string' ? name.trim() : name));
+  if (!names.every((name) => typeof name === 'string' && HOLDING_REPORTERS.has(name))) return false;
+  return Boolean(ci) || names.some((name) => name === 'dot' || name === 'list');
 }
 
 /**
@@ -158,7 +166,7 @@ export function serverOutputHoldMark(
   for (let i = 0; i < playwrightArgs.length; i++) {
     const arg = playwrightArgs[i];
     const value = arg === '--reporter' ? playwrightArgs[++i] : arg.startsWith('--reporter=') ? arg.slice(11) : null;
-    if (value !== null && !reportersHoldServerOutput(value ?? '')) return undefined;
+    if (value !== null && !reportersHoldServerOutput(value ?? '', env.CI)) return undefined;
   }
   return `~styleproof-${token}`;
 }

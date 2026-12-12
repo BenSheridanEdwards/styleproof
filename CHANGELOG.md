@@ -28,9 +28,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   wrapped in a shell, so it runs and stops exactly as before: the capture asks Playwright to report its
   standard output under a marked name, which changes nothing about the process, and holds those lines
   until it knows whether the server started. A run whose server starts prints exactly what it printed
-  before. This needs Playwright 1.52 or later and a reporter that writes that output to the terminal
-  or ignores it (the defaults, `dot`, `list`, `github`, `junit`, `html`, `null`); with `line`, `json`,
-  `blob`, a custom reporter or `PW_TEST_REPORTER`, nothing changes.
+  before. This needs Playwright 1.52 or later (earlier versions do not name the server's lines, so
+  nothing changes there) and reporters that write that output to the terminal as it came or ignore it:
+  the defaults, `dot`, `list`, `github`, `junit`, `html`, `null`. A config with none that writes to the
+  terminal gets Playwright's own `line` reporter when `CI` is unset, so it holds only with `CI` set or
+  with `dot` or `list` named. With `line`, `json`, `blob`, a custom reporter or `PW_TEST_REPORTER`,
+  nothing changes.
 
 ## [10.3.0] - 2026-12-12
 

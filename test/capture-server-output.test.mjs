@@ -7,7 +7,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { test } from 'node:test';
-import { captureServerOutput, serverOutputHoldMark, serverOutputTail } from '../dist/runner/capture-server.js';
+import {
+  captureServerOutput,
+  reportersHoldServerOutput,
+  serverOutputHoldMark,
+  serverOutputTail,
+} from '../dist/runner/capture-server.js';
 import { CLI_SPAWN_TIMEOUT_MS, mkNonGitTmp, mkTmp, rmTmp } from './helpers.mjs';
 
 // Issue #1615: Playwright drops a webServer command's standard output unless the config pipes
@@ -28,20 +33,48 @@ async function freePort() {
 }
 
 /**
+ * A project `@playwright/test` that reports `version` and forwards to the installed one, so the
+ * capture's version check sees an older Playwright while the run itself is the installed one.
+ */
+function reportedPlaywright(dir, version) {
+  const real = fs.realpathSync(path.join(root, 'node_modules/@playwright/test'));
+  const pkg = path.join(dir, 'node_modules/@playwright/test');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(
+    path.join(pkg, 'package.json'),
+    JSON.stringify({
+      name: '@playwright/test',
+      version,
+      exports: { '.': './index.js', './cli': './cli.js', './package.json': './package.json' },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(pkg, 'index.js'),
+    `module.exports = require(${JSON.stringify(path.join(real, 'index.js'))});\n`,
+  );
+  fs.writeFileSync(path.join(pkg, 'cli.js'), `require(${JSON.stringify(path.join(real, 'cli.js'))});\n`);
+}
+
+/**
  * A project whose server command prints 70 build lines on stdout, then serves (logging each
  * request on stdout) or fails with `failure`. Five capture tests each request a page.
  */
-async function project(t, { failure, stdout, reporter, quiet = false, timeout, graceful = false, env = {} }) {
+async function project(
+  t,
+  { failure, stdout, reporter, quiet = false, timeout, graceful = false, playwrightVersion, env = {} },
+) {
   const dir = mkNonGitTmp('styleproof-server-output-');
   t.after(() => rmTmp(dir));
   const port = await freePort();
   fs.writeFileSync(path.join(dir, 'package.json'), '{}');
   fs.mkdirSync(path.join(dir, 'node_modules/@playwright'), { recursive: true });
-  fs.symlinkSync(
-    path.join(root, 'node_modules/@playwright/test'),
-    path.join(dir, 'node_modules/@playwright/test'),
-    'dir',
-  );
+  if (playwrightVersion) reportedPlaywright(dir, playwrightVersion);
+  else
+    fs.symlinkSync(
+      path.join(root, 'node_modules/@playwright/test'),
+      path.join(dir, 'node_modules/@playwright/test'),
+      'dir',
+    );
   fs.mkdirSync(path.join(dir, 'e2e'));
   fs.writeFileSync(
     path.join(dir, 'e2e/styleproof.spec.ts'),
@@ -612,4 +645,51 @@ test('serverOutputTail relay: holds marked standard output, restores the name on
     '[WebServer] build step 2\n',
     'styleproof-map: the server command did not start; its own error is in its output above.\n',
   ]);
+});
+
+// Before Playwright 1.52 a server's `name` does not change the prefix of its reported lines, so a
+// held line could not be told from the server's standard error: the capture does not hold there,
+// and a run reads exactly as on main. A failed start shows Playwright's own lines and no tail.
+test('gracefulShutdown under a Playwright before 1.52: nothing changes, as on main', async (t) => {
+  const failed = await project(t, { failure: 'start', graceful: true, playwrightVersion: '1.51.1', env: { CI: '1' } });
+  assert.equal(failed.status, 1, failed.output);
+  assert.match(failed.output, /Process from config\.webServer was not able to start/);
+  assert.match(failed.output, /\[WebServer\] Broken build, fix the error above\./);
+  assert.doesNotMatch(failed.output, /tokens\.css|the server command|~styleproof-/);
+  const passing = await project(t, { graceful: true, playwrightVersion: '1.51.1', env: { CI: '1' } });
+  assert.equal(passing.status, 0, passing.output);
+  assert.match(passing.output, /5 passed/);
+  assert.doesNotMatch(passing.output, SERVER_LINE);
+  assert.doesNotMatch(passing.output, /build step|~styleproof-/);
+  // The same project reporting 1.52.0 holds the output and shows the tail.
+  const held = await project(t, { failure: 'start', graceful: true, playwrightVersion: '1.52.0', env: { CI: '1' } });
+  assert.match(held.output, /\[WebServer\] Error: cannot resolve \.\/tokens\.css from src\/Button\.css/);
+});
+
+// Playwright adds a terminal reporter of its own when none of the configured ones prints: `dot` with
+// CI set, `line` with CI unset. Holding keeps `dot` as it is but not `line`, so a config with no `dot`
+// or `list` holds only with CI set.
+test('reportersHoldServerOutput: only where the terminal reporter is dot, list or github', () => {
+  for (const [reporter, ci, holds] of [
+    [undefined, '', true],
+    [undefined, '1', true],
+    ['dot', '', true],
+    ['list', '', true],
+    ['github', '1', true],
+    ['github', '', false],
+    ['html', '1', true],
+    ['html', '', false],
+    [[['html', { open: 'never' }], ['list']], '', true],
+    ['null', '', false],
+    [[['junit', { outputFile: 'j.xml' }]], '', false],
+    ['line', '1', false],
+    ['json', '1', false],
+    ['blob', '1', false],
+    ['./custom.mjs', '1', false],
+    [[['list'], ['./custom.mjs']], '1', false],
+    ['list,line', '1', false],
+  ])
+    assert.equal(reportersHoldServerOutput(reporter, ci), holds, `${JSON.stringify(reporter)} CI=${ci}`);
+  assert.equal(serverOutputHoldMark(['--reporter=html'], { CI: '' }, '1.61.1', 'ab'), undefined);
+  assert.equal(serverOutputHoldMark(['--reporter=html'], { CI: '1' }, '1.61.1', 'ab'), '~styleproof-ab');
 });
