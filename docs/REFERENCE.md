@@ -1420,7 +1420,8 @@ Everything `report` reads from `capture` was produced by a job that ran the pull
 split's report stage treats a pull request's maps: the pull request number and head and base commits come from the
 `pull_request` event, never from the artifact; the maps go through the same diff and report validation (the trusted
 base and head SHAs must match each map's manifest, capture evidence is bound and counted, receipts are refused with a
-duplicate key); the sidecar is read for one boolean; and when the pull request's head is in a fork, the capture is
+duplicate key); the generated sidecar step reads one boolean from it, and the Action reads from it only the list
+of files taken with a changed capture spec (the fact that the spec changed is in the maps themselves); and when the pull request's head is in a fork, the capture is
 untrusted and the `StyleProof` status never turns green without a maintainer's approval. For a same-repository pull
 request this is the trust the one-job layout already gives the same data: there, the same code produced the maps and
 the settings inside the job that held the write token.
@@ -1469,33 +1470,46 @@ commit's spec and a head captured with an edited one can never be compared. When
 differs between the base commit and the pull request, `styleproof-ci` (with the
 `--spec-ref-if-missing "$HEAD_SHA"` every generated workflow passes) captures **both** sides with the
 pull request's spec and the files in its folder, the way `--spec-ref <head>` does, while each side
-still renders its own application code. Existing installs get this by upgrading the package; the
-generated workflow does not change.
+still renders its own application code.
 
-The spec is the measuring instrument, so a pull request that changes it is **never green on its own
-in a gating mode**, whatever the comparison found. Measured with the new spec on both sides, anything
-the new spec no longer measures (a page removed from `surfaces` or `expected`, a route a new `match`
-skips, a newly ignored element, a dropped width) is on neither side and cannot show as a change.
+**It needs the package and the Action from the same release.** The base map captured that way carries
+a marked compatibility key (a one-way function of the head's key). A `styleproof-diff` from 10.3.0 or
+earlier compares the stored keys, so with an older Action (a pinned commit or exact version, or a `v10`
+alias that is behind) the pull request fails with "maps were captured with different capture
+compatibility contracts", as it did before this release; upgrade both.
 
-| Mode                       | A pull request that changes the capture spec                                                                                                                                                                                                                          |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `review-gate`, `migration` | `STYLE_REVIEW_REQUIRED`: the status stays red and the comment shows **Approve all changes**, even when no style changed. The approval is bound to the head spec's bytes and to every file taken with it, so a later push that edits any of them needs a new approval. |
-| `certify`                  | Fails, with one line: certify does not accept a pull request that changes the capture spec; once merged it is the base's spec, and review-gate mode is the way to let a spec change through inside a pull request.                                                    |
-| `advisory`                 | Informational: the comment says so and the check stays green.                                                                                                                                                                                                         |
+The spec is the measuring instrument, so a pull request whose capture spec differs from the base's is
+**never green on its own in a gating mode**, whatever the comparison found. Measured with the new spec
+on both sides, anything the new spec no longer measures (a page removed from `surfaces` or `expected`,
+a route a new `match` skips, a newly ignored element, a dropped width) is on neither side and cannot
+show as a change.
 
+| Mode the run uses                                                   | A pull request whose capture spec differs from the base's                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `review-gate`, `migration`, `certify` with `require-approval: true` | `STYLE_REVIEW_REQUIRED`: the status stays red and the comment shows **Approve all changes**, even when no style changed. The approval is bound to the head spec's bytes and to every file taken with it (as listed; see below).                                                                                             |
+| `certify`                                                           | Fails, with one line: certify does not accept a pull request whose capture spec differs from the base's; if the pull request did not change the spec, updating the branch from the base resolves it; once merged it is the base's spec, and review-gate mode is the way to let a spec change through inside a pull request. |
+| `advisory`, or config `blocking: "advisory"` outside certify        | Informational: the comment says so and the check stays green.                                                                                                                                                                                                                                                               |
+
+- `styleproof-diff` holds such a pair by default: it exits `1` and records `specChange.held: true` and
+  `certifiesFully: false`, whatever the comparison found. `--spec-change-advisory` reports it without
+  holding; the Action passes it only when the run is advisory. A script that gates on the exit code
+  with no flags is red on a spec change.
 - The capture log says so in one line: `styleproof-ci: <spec> differs between the base commit and <sha>: capturing both sides with the <sha> version of the spec and the files beside it`.
-- The report, the run summary and the pull request comment open with one sentence: the pull request
-  changes the capture spec (named), both sides were measured with the pull request's version of it and
-  of the other files beside it that StyleProof takes with it (counted; up to five named, the ones the
-  pull request changes first), anything that version no longer measures (pages, widths, ignored
-  elements, routes it skips) was not compared, so the change to those files needs reading; in
-  review-gate and migration modes it adds that a reviewer's approval is needed for the change.
-- The fact travels in `styleproof-ci-outputs.json` beside `base/` and `head/` (the two-job and split
-  layouts carry it in the maps artifact), as `specChanged` with the spec, the commits, and each other
-  file's path, blob and whether the pull request changed it (at most 200 listed, with the total). The
-  report and `styleproof-diff` use it only when both manifests name its commits and record the same
-  spec hash. The map and manifest formats do not change. The capture job writes that file; a capture
-  job that runs the pull request's code also writes the maps, so it is trusted as far as they are.
+- The report, the run summary and the pull request comment open with one sentence: the capture spec
+  (named) differs between the base and this pull request, both sides were measured with the pull
+  request's version of it and of the other files beside it that StyleProof takes with it (counted; up
+  to five named, the ones the pull request changes first), anything that version no longer measures
+  (pages, widths, ignored elements, routes it skips) was not compared, so the change to those files
+  needs reading; where approval is the action, it adds that a reviewer's approval is needed.
+- The list of files comes from `styleproof-ci-outputs.json` beside `base/` and `head/` (the two-job
+  and split layouts carry it in the maps artifact), as `specChanged` with the spec, the commits, each
+  file's path, blob and whether the pull request changed it (changed files first, at most 200 listed,
+  with the total). It is used only when both manifests name its commits. When it is missing, cannot
+  be read, is over 64 KiB, or does not sit beside both folders, the run is still a spec change and is
+  held the same way; the sentence says the list of files was not available, and the approval is bound
+  to the spec alone. The map format does not change; only the marked base's key does.
+- A map whose capture ran another commit's spec is not that commit's map: `styleproof-map` does not
+  upload it to the map store, and its marked key never matches a restore of the ordinary map.
 - A page the pull request removes from the site, while the base still links it, is captured on the
   base and reported as removed. A page that only leaves the spec (or that `match`, `ignore` or a
   dropped width stops measuring) is not compared at all; that is what the hold is for. A page the pull
@@ -1503,10 +1517,17 @@ skips, a newly ignored element, a dropped width) is on neither side and cannot s
   does not hold the base's own links to the pull request's `expected` list (that list describes the
   head); the head capture keeps the full check. `styleproof-ci` sets `STYLEPROOF_HEAD_SPEC_ON_BASE=1`
   for that base capture only and clears it otherwise; a process that sets it itself gets the same
-  relaxation, and the capture logs that it was used.
+  relaxation and a marked map, and the capture logs that it was used.
 - Only the spec's own bytes decide. A pull request that changes only a helper beside the spec runs each
   side's own files, as before, so the helper's effect on the captures is compared rather than applied to
   both sides.
+- **Not held yet** (both sides run the pull request's spec, and nothing marks it): a spec moved or
+  renamed to a path the base does not have; a pull request that edits the spec while the base has no
+  `playwright.styleproof.config.ts` (both take the first-adoption path); and an explicit
+  `--spec-ref <ref>` ([#1628](https://github.com/BenSheridanEdwards/StyleProof/issues/1628)). A pull
+  request whose branch is behind a base that changed the spec is told that the spec differs, although it
+  did not change it; updating the branch resolves it
+  ([#1629](https://github.com/BenSheridanEdwards/StyleProof/issues/1629)).
 - An unchanged spec runs exactly as before: no overlay, and base map reuse, ancestor reuse and the map
   store work as they did. With the overlay, ancestor reuse is skipped, as it is for `--spec-ref`.
 
@@ -2596,15 +2617,15 @@ consumer-owned and are not rewritten; capture still enforces the refusal policy.
 
 `styleproof-diff` only:
 
-| Flag                              | Default                                          | Purpose                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--max <n>`                       | `40`                                             | Max lines printed per surface before truncating.                                                                                                                                                                                                                                                                              |
-| `--json <file>`                   | none                                             | Also write the full structured diff to `<file>`.                                                                                                                                                                                                                                                                              |
-| `--audit-json <file>`             | next to `--json`, else `./styleproof-audit.json` | Write the durable audit-trail JSON to `<file>`. Without the flag the trail goes beside the `--json` file when one is given, otherwise to `styleproof-audit.json` in the working directory.                                                                                                                                    |
-| `--allow-unasserted`              | off                                              | Diagnostic mode: unasserted completeness or unknown determinism does not exit `1`; the JSON marks `certifiesFully: false`.                                                                                                                                                                                                    |
-| `--allow-unasserted-completeness` | off                                              | `mode: advisory` (the Action passes it): a missing `expected` page list alone does not exit `1`; unknown determinism and every other gate still do. The JSON keeps `certifiesFully: false` and records the pages to declare as `pageList`.                                                                                    |
-| `--hold-spec-change`              | off                                              | Certify, review-gate and migration modes (the Action passes it): when `styleproof-ci` recorded that the pull request changes the capture spec, exit `1` and record `specChange.held: true`, whatever the comparison found. See [A pull request that changes the capture spec](#a-pull-request-that-changes-the-capture-spec). |
-| `--pixels`                        | off                                              | Arm the pixel gate (see [Optional: pixel gate](#optional-pixel-gate)).                                                                                                                                                                                                                                                        |
+| Flag                              | Default                                          | Purpose                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--max <n>`                       | `40`                                             | Max lines printed per surface before truncating.                                                                                                                                                                                                                                                                                                                                                                      |
+| `--json <file>`                   | none                                             | Also write the full structured diff to `<file>`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `--audit-json <file>`             | next to `--json`, else `./styleproof-audit.json` | Write the durable audit-trail JSON to `<file>`. Without the flag the trail goes beside the `--json` file when one is given, otherwise to `styleproof-audit.json` in the working directory.                                                                                                                                                                                                                            |
+| `--allow-unasserted`              | off                                              | Diagnostic mode: unasserted completeness or unknown determinism does not exit `1`; the JSON marks `certifiesFully: false`.                                                                                                                                                                                                                                                                                            |
+| `--allow-unasserted-completeness` | off                                              | `mode: advisory` (the Action passes it): a missing `expected` page list alone does not exit `1`; unknown determinism and every other gate still do. The JSON keeps `certifiesFully: false` and records the pages to declare as `pageList`.                                                                                                                                                                            |
+| `--spec-change-advisory`          | off                                              | When the maps say the capture spec differs between the base and the pull request (one side carries the marked compatibility key), report it without holding. By default such a pair exits `1` and records `specChange.held: true` and `certifiesFully: false`. The Action passes it only when the run is advisory. See [A pull request that changes the capture spec](#a-pull-request-that-changes-the-capture-spec). |
+| `--pixels`                        | off                                              | Arm the pixel gate (see [Optional: pixel gate](#optional-pixel-gate)).                                                                                                                                                                                                                                                                                                                                                |
 
 `styleproof-report` only:
 
@@ -2623,7 +2644,7 @@ consumer-owned and are not rewritten; capture still enforces the refusal policy.
 | `--include-layout-noise`          | off                 | Keep size/position-derived longhands (`height`, `width`, `transform-origin`, `top`, …) that a reflow changes up the whole ancestor chain.                                                                                                                                              |
 | `--include-content`               | off                 | Render the advisory content layer; needs captures taken with `captureText` on (the default); never affects the check.                                                                                                                                                                  |
 | `--allow-unasserted-completeness` | off                 | `mode: advisory` (the Action passes it): when the spec declares no `expected` page list, open the report with one plain line naming the pages to declare (all of them in a folded block below the report when there are more than 12), and record them in `report.json` as `pageList`. |
-| `--spec-change-approval`          | off                 | Review-gate and migration modes (the Action passes it): when the report opens with the capture-spec sentence, it also says that a reviewer's approval is needed for the change.                                                                                                        |
+| `--spec-change-approval`          | off                 | Where approval is the action and the run is not advisory (the Action passes it): when the report opens with the capture-spec sentence, it also says that a reviewer's approval is needed for the change.                                                                               |
 
 In the visual-first report, a crop's edges then move to plain background, so the crop does not cut through the text or component next to the change. Each edge moves to the nearest row or column, in or out, where it and the five lines inside it are one colour on both screenshots, or to the page's own edge. Moving in, an edge stops at the changed element's box on each screenshot, with its padding (where it is after, and where it was before), and at any pixel inside the starting crop that differs between the two screenshots, so neither where the element is nor where it was is cut out, as far as the starting crop held them; it also leaves the crop at least 12px on each side, and when the changed element lies outside the starting crop (an element off the page on one side), no edge moves in. Moving out, an edge goes at most 30% of the crop's size (at least 48px), and never past the crop size limits (1280px wide, 1600px tall by default, 1,024,000 pixels). A crop can therefore end much smaller than `--min-width` × `--min-height`, down to the changed element with its padding, or larger. Once every edge has moved, an edge that runs through content another edge's move uncovered goes back to where it started. An edge with no plain background in reach (a photo or a gradient behind the element) stays where it was. A plain line only has to be one colour, so an edge can rest inside a solid band, such as a dark header, and show a strip of it. A crop's "Also in view" line names only what the crop holds, so it can drop an element the starting crop held, or name one a larger crop now holds. A crop that grows past the 300,000-byte per-image limit is halved, as any crop past that limit is, and the report says so, though the starting crop would have fitted at full size. A group whose snapped crop now holds every member is shown whole, with "the first …" in its image text and no "Showing one changed …" line, where the starting crop showed one member. When a member of a group sits at a different place on each screenshot, both crops are snapped as one window, each screenshot read at its own place, so they keep one size and show the member at the same offset. `report.html` shows each crop at its captured size, never stretched, and the Markdown pair shows a crop narrower than 340px at its own width. The Where map's top and bottom edges move to plain background by the same rule, so the map does not cut a line of text either; a section with two Where maps shows both at one size.
 

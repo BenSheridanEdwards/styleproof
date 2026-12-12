@@ -9,7 +9,7 @@ type ReviewDiff = {
   inventory?: { added: readonly string[]; removed: readonly string[] } | null;
   volatility?: { baseOnly?: readonly BaseOnlyVolatile[] };
   reach?: Pick<ReportReach, 'level' | 'ledger' | 'counts' | 'blocking'>;
-  specChange?: { held?: boolean; spec: string; specHash: string; files: readonly SpecChangeFile[] };
+  specChange?: { held?: boolean; spec: string; specHash: string; files: readonly SpecChangeFile[] | null };
 };
 
 /** Stable object keys without changing the order of semantic collections. */

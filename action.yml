@@ -406,6 +406,8 @@ runs:
         STYLEPROOF_EXPECTED_BASE_SHA: ${{ steps.context.outputs.base-sha }}
         STYLEPROOF_EXPECTED_HEAD_SHA: ${{ steps.context.outputs.head-sha }}
         STYLEPROOF_MODE: ${{ inputs.mode }}
+        STYLEPROOF_REQUIRE_APPROVAL: ${{ inputs.require-approval }}
+        STYLEPROOF_BLOCKING: ${{ steps.config.outputs.blocking }}
         STYLEPROOF_BASELINE_DIR: ${{ inputs.baseline-dir }}
         STYLEPROOF_FRESH_DIR: ${{ inputs.fresh-dir }}
         STYLEPROOF_POLICY_CONFIG: ${{ steps.policy.outputs.config-file }}
@@ -429,9 +431,14 @@ runs:
           *) echo "mode must be certify, review-gate, migration, or advisory" >&2; exit 2 ;;
         esac
         if [ "$STYLEPROOF_MODE" = advisory ]; then advisory_arguments+=(--allow-unasserted-completeness); fi
-        # A pull request that changes the capture spec needs a person in every gating mode (#1624).
+        # A pair whose capture spec differs between base and head is held by styleproof-diff unless the
+        # run is advisory: mode advisory, or config blocking advisory outside the certify gate (#1624).
+        certify_gate=false
+        if [ "$STYLEPROOF_MODE" = certify ] && [ "${STYLEPROOF_REQUIRE_APPROVAL:-}" != true ]; then certify_gate=true; fi
         spec_change_arguments=()
-        if [ "$STYLEPROOF_MODE" != advisory ]; then spec_change_arguments+=(--hold-spec-change); fi
+        if [ "$STYLEPROOF_MODE" = advisory ] || { [ "${STYLEPROOF_BLOCKING:-}" = advisory ] && [ "$certify_gate" = false ]; }; then
+          spec_change_arguments+=(--spec-change-advisory)
+        fi
         if [ -z "$STYLEPROOF_EXPECTED_BASE_SHA" ] || [ -z "$STYLEPROOF_EXPECTED_HEAD_SHA" ]; then
           echo "StyleProof: trusted base/head SHA context is required for certification" >&2
           exit 2
@@ -485,6 +492,7 @@ runs:
         STYLEPROOF_EXPECTED_HEAD_SHA: ${{ steps.context.outputs.head-sha }}
         STYLEPROOF_MODE: ${{ inputs.mode }}
         STYLEPROOF_REQUIRE_APPROVAL: ${{ inputs.require-approval }}
+        STYLEPROOF_BLOCKING: ${{ steps.config.outputs.blocking }}
         STYLEPROOF_BASELINE_DIR: ${{ inputs.baseline-dir }}
         STYLEPROOF_FRESH_DIR: ${{ inputs.fresh-dir }}
         STYLEPROOF_POLICY_CONFIG: ${{ steps.policy.outputs.config-file }}
@@ -525,12 +533,15 @@ runs:
           *) echo "mode must be certify, review-gate, migration, or advisory" >&2; exit 2 ;;
         esac
         if [ "$STYLEPROOF_MODE" = advisory ]; then advisory_arguments+=(--allow-unasserted-completeness); fi
-        # A held capture-spec change says why approval is asked for where approval is the action (#1624).
+        # A held capture-spec change says an approval is needed where approval is the action and the run
+        # is not advisory (config blocking advisory turns the box off) (#1624).
         spec_change_arguments=()
-        case "$STYLEPROOF_MODE" in
-          review-gate|migration) spec_change_arguments+=(--spec-change-approval) ;;
-          certify) if [ "${STYLEPROOF_REQUIRE_APPROVAL:-}" = true ]; then spec_change_arguments+=(--spec-change-approval); fi ;;
-        esac
+        if [ "${STYLEPROOF_BLOCKING:-}" != advisory ]; then
+          case "$STYLEPROOF_MODE" in
+            review-gate|migration) spec_change_arguments+=(--spec-change-approval) ;;
+            certify) if [ "${STYLEPROOF_REQUIRE_APPROVAL:-}" = true ]; then spec_change_arguments+=(--spec-change-approval); fi ;;
+          esac
+        fi
         # A base that could not be captured: its summary line would count every head page as new (#1615).
         if [ "$(printf '%s' "${STYLEPROOF_BASE_CAPTURE_FAILED:-}" | tr '[:upper:]' '[:lower:]')" = true ]; then exec 3>/dev/null; else exec 3>&1; fi
         set +e
@@ -1118,7 +1129,7 @@ runs:
         STYLEPROOF_REQUIRE_APPROVAL: ${{ inputs.require-approval }}
         STYLEPROOF_CERTIFY_GATE: ${{ inputs.fail-on-diff == 'true' && inputs.require-approval != 'true' && inputs.mode == 'certify' }}
         # #1624: the comment's last line in certify mode when the pull request changes the capture spec.
-        STYLEPROOF_SPEC_CHANGE_CERTIFY: "_Certify mode does not accept a pull request that changes the capture spec: the spec is what measures the change, so nothing done inside this pull request lets it through. Once merged it is the base's spec; to let a spec change through inside a pull request, use review-gate mode, where a reviewer approves it._"
+        STYLEPROOF_SPEC_CHANGE_CERTIFY: "_Certify mode does not accept a pull request whose capture spec differs from the base's: the spec is what measures the change, so nothing done inside this pull request lets it through. If this pull request did not change the spec, updating the branch from the base resolves it. Once merged it is the base's spec; to let a spec change through inside a pull request, use review-gate mode, where a reviewer approves it._"
         STYLEPROOF_MODE: ${{ inputs.mode }}
         STYLEPROOF_STATUS_CONTEXT: ${{ inputs.status-context }}
         STYLEPROOF_BASE_CAPTURE_FAILED: ${{ inputs.base-capture-failed }}
@@ -1615,7 +1626,9 @@ runs:
             NO_REVIEWABLE_STYLE_CHANGES: 'No reviewable computed-style changes',
             // A standing approval is a true receipt in every mode, and review-gate carries it forward.
             STYLE_REVIEW_REQUIRED: certify
-              ? 'Style changes detected — certify mode fails on any diff'
+              ? reportJson.specChangeHeld === true
+                ? 'The capture spec differs from the base — certify mode does not accept that'
+                : 'Style changes detected — certify mode fails on any diff'
               : approved
                 ? approval.description
                 : advisoryMode
@@ -1788,7 +1801,7 @@ runs:
       shell: bash
       run: |
         if node -e "process.exit(require('./styleproof-diff.json').specChange?.held === true ? 0 : 1)" 2>/dev/null; then
-          echo 'This pull request changes the capture spec, and certify mode does not accept that: see the PR comment.' >&2
+          echo 'The capture spec differs between the base and this pull request, and certify mode does not accept that: see the PR comment.' >&2
         else
           echo 'Style changes detected — review the PR comment. To accept, rebuild the map with styleproof-map and rerun the report.' >&2
         fi

@@ -100,6 +100,19 @@ function listHarnessPaths(spec: string, specRef: string, cwd: string, cwdPrefix:
     .map((entry) => (cwdPrefix && entry.startsWith(cwdPrefix) ? entry.slice(cwdPrefix.length) : entry));
 }
 
+/** Every blob under `scope` at `ref`, by cwd-relative path, from one `git ls-tree`. */
+function treeBlobs(cwd: string, ref: string, cwdPrefix: string, scope: string): Map<string, string> {
+  const listed = runGit(cwd, ['ls-tree', '-r', '-z', '--full-tree', ref, '--', `${cwdPrefix}${scope}`]);
+  const blobs = new Map<string, string>();
+  for (const entry of listed.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    const [, type, blob] = entry.slice(0, tab).split(' ');
+    const file = entry.slice(tab + 1).replace(/\\/g, '/');
+    if (type === 'blob') blobs.set(cwdPrefix && file.startsWith(cwdPrefix) ? file.slice(cwdPrefix.length) : file, blob);
+  }
+  return blobs;
+}
+
 /** A file the overlay takes from `specRef`: its cwd-relative path, its blob there, and whether `base` differs. */
 export type SpecRefHarnessFile = { path: string; blob: string; changed: boolean };
 
@@ -114,11 +127,13 @@ export function specRefHarnessFiles(options: {
   const { specRef, base, cwd } = options;
   const spec = normalizeRepoRelativeSpec(options.spec, cwd);
   const cwdPrefix = runGit(cwd, ['rev-parse', '--show-prefix']).stdout.trim().replace(/\\/g, '/');
-  const blobAt = (ref: string, file: string): string =>
-    runGit(cwd, ['rev-parse', '--verify', '--quiet', specRevPath(ref, file)]).stdout.trim();
+  const blobs = (ref: string) =>
+    treeBlobs(cwd, ref, cwdPrefix, path.posix.dirname(spec) === '.' ? spec : path.posix.dirname(spec));
+  const atRef = blobs(specRef);
+  const atBase = blobs(base);
   return [...new Set([spec, ...listHarnessPaths(spec, specRef, cwd, cwdPrefix)])].sort().map((file) => {
-    const blob = blobAt(specRef, file);
-    return { path: file, blob, changed: blobAt(base, file) !== blob };
+    const blob = atRef.get(file) ?? '';
+    return { path: file, blob, changed: atBase.get(file) !== blob };
   });
 }
 

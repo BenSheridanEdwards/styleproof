@@ -6,6 +6,7 @@ import path from 'node:path';
 import { sha256 } from '../node-util.js';
 import { readRegularFileNoFollow } from '../safe-filesystem.js';
 import { realNow } from '../spec-clock.js';
+import { HEAD_SPEC_ON_BASE_ENV } from '../crawl.js';
 import { MAP_MANIFEST, MapStoreError, readBrowserBuildSidecar, readSurfaceCaptureFailures } from './bundle.js';
 import type { SurfaceCaptureFailure } from './bundle.js';
 import { git, gitStdout } from './git-transport.js';
@@ -375,6 +376,32 @@ export function workingTreeDirty(
 const compact = <T extends object>(value: T): T =>
   Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
 
+/** True for a capture `styleproof-ci` ran with the pull request's changed spec on the base (#1624). */
+function headSpecOnBase(env: NodeJS.ProcessEnv | undefined): boolean {
+  return (env ?? process.env)[HEAD_SPEC_ON_BASE_ENV] === '1';
+}
+
+/**
+ * The compatibility key a map gets when its capture ran another commit's spec (#1624). It is a
+ * one-way function of the ordinary key, so a reader that only compares stored keys (10.3.0 and
+ * earlier) refuses the pair with the compatibility-contract error, a restore probe for an ordinary
+ * map of that commit never matches it, and a current reader can tell "the same contract, captured
+ * with the other side's spec" from any other mismatch.
+ */
+export function markedCompatibilityKey(key: string): string {
+  return sha256(`styleproof-head-spec-on-base:${key}`).slice(0, 16);
+}
+
+/** Which side of a pair carries the marker on an otherwise identical contract, or null. */
+export function headSpecMarkedSide(
+  before: Pick<MapManifest, 'compatibilityKey'>,
+  after: Pick<MapManifest, 'compatibilityKey'>,
+): 'base' | 'head' | null {
+  if (before.compatibilityKey === markedCompatibilityKey(after.compatibilityKey)) return 'base';
+  if (after.compatibilityKey === markedCompatibilityKey(before.compatibilityKey)) return 'head';
+  return null;
+}
+
 function stampManifest(
   options: { dir: string; cwd?: string; env?: NodeJS.ProcessEnv; screenshots: boolean; dirtyAllow?: readonly string[] },
   spec: string,
@@ -407,7 +434,9 @@ function stampManifest(
     baseUrl: input.baseUrl,
     screenshots: options.screenshots,
     har: hasHar(options.dir),
-    compatibilityKey: compatibilityKeyForInput(input),
+    compatibilityKey: headSpecOnBase(options.env)
+      ? markedCompatibilityKey(compatibilityKeyForInput(input))
+      : compatibilityKeyForInput(input),
     // Real wall clock even when the spec-process clock is frozen.
     createdAt: new Date(realNow()).toISOString(),
     surfaceCaptureFailures: surfaceCaptureFailures?.length ? surfaceCaptureFailures : undefined,

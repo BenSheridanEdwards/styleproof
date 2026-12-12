@@ -57,6 +57,7 @@ import {
 import { loadAffectedInputs, loadAffectedSurfaces } from '../dist/remap-trust.js';
 import { harnessMissingAtRef, specChangedBetweenRefs } from './spec-path-env.mjs';
 import { HEAD_SPEC_ON_BASE_ENV } from '../dist/crawl.js';
+import { specChangeRecord } from '../dist/map-store/spec-change.js';
 import { binDir, childEnv, defineCli, emitOutputs, errorMessage, exitWhenDrained, fail } from './cli.mjs';
 import { ExitError, captureMap, checkoutSpec, dirtyAllowArgs, restoreMap } from './ci-shared.mjs';
 
@@ -730,14 +731,11 @@ function isPublishablePartial(dir) {
   return captureKeysIn(dir).length > 0 && readMapManifest(dir) != null;
 }
 
-const MAX_RECORDED_FILES = 200;
-
 /** Present only when the base ran the head's changed spec: the report says so and binds it to these commits. */
 function specChangeOutput() {
   if (!specChangedFromBase) return {};
   // Bounded: a harness folder can hold many files; the report names a few and counts the rest.
-  const files = specChangeFiles.filter((file) => file.path !== spec);
-  return { specChanged: { spec, base, head, fileCount: files.length, files: files.slice(0, MAX_RECORDED_FILES) } };
+  return { specChanged: specChangeRecord({ spec, base, head, files: specChangeFiles }) };
 }
 
 function writeOutputs(baseCaptureFailed = false) {
@@ -752,7 +750,12 @@ function writeOutputs(baseCaptureFailed = false) {
       `${JSON.stringify({ version: 1, baseCaptureFailed: Boolean(baseCaptureFailed), baseHit, headHit, ...specChangeOutput() }, null, 2)}\n`,
     );
   } catch (error) {
-    log(`could not write styleproof-ci-outputs.json: ${errorMessage(error)}`);
+    log(
+      `could not write styleproof-ci-outputs.json: ${errorMessage(error)}` +
+        (specChangedFromBase
+          ? '\nThe maps still say the capture spec differs; the report will not list the files taken with it.'
+          : ''),
+    );
   }
   log(outputs.join(' '));
 }

@@ -60,7 +60,7 @@ const git = (cwd, args) => {
 };
 
 /** A repository whose base commit already has the generated harness; `edit` makes the head commit. */
-function pullRequest(root, edit) {
+function pullRequest(root, edit, before = () => {}) {
   const repo = path.join(root, 'consumer');
   fs.mkdirSync(repo);
   git(repo, ['init', '-q', '-b', 'main']);
@@ -78,6 +78,7 @@ function pullRequest(root, edit) {
   fs.unlinkSync(path.join(repo, 'styleproof.config.ts'));
   fs.writeFileSync(path.join(repo, 'styleproof.config.json'), '{}\n');
   fs.writeFileSync(path.join(repo, 'e2e', 'helper.ts'), 'export const helper = "base";\n');
+  before(repo);
   git(repo, ['add', '-A']);
   git(repo, ['commit', '-qm', 'base']);
   const base = git(repo, ['rev-parse', 'HEAD']);
@@ -104,7 +105,7 @@ function pullRequest(root, edit) {
 }
 
 /** Run the generated workflow's map step for base → head. */
-function runGeneratedMapStep(root, { repo, base, head }) {
+function runGeneratedMapStep(root, { repo, base, head }, transform = (script) => script) {
   const workflow = fs.readFileSync(path.join(repo, '.github', 'workflows', 'styleproof.yml'), 'utf8');
   const script = workflow
     .match(/- id: maps[\s\S]*?run: \|\n([\s\S]*?)\n {6}- (?:uses|if|name):/)?.[1]
@@ -116,7 +117,7 @@ function runGeneratedMapStep(root, { repo, base, head }) {
     .replaceAll('${{ runner.temp }}', root);
   assert.ok(script, 'the generated workflow exposes its map step');
   assert.match(script, /--spec-ref-if-missing "\$HEAD_SHA"/);
-  const result = spawnSync('/bin/bash', ['-c', script], {
+  const result = spawnSync('/bin/bash', ['-c', transform(script)], {
     cwd: repo,
     encoding: 'utf8',
     env: {
@@ -210,3 +211,42 @@ for (const [title, edit] of [
     }),
   );
 }
+
+const editSpec = (repo) => {
+  const spec = path.join(repo, 'e2e', 'styleproof.spec.ts');
+  fs.writeFileSync(spec, fs.readFileSync(spec, 'utf8').replace("from: '/',", "from: '/',\n  expected: ['index'],"));
+};
+
+// The map store keys a bundle by commit and compatibility key. A base captured with the head's spec
+// carries the marked key, so it can never be restored as that commit's ordinary map, and it is not
+// uploaded at all: the store keeps only maps that ran their own commit's spec.
+test('a base captured with the head spec is never uploaded to the map store', { timeout: 90_000 }, () =>
+  withRoot('styleproof-ci-spec-store-', (root) => {
+    const pr = pullRequest(root, (repo) => editSpec(repo));
+    const remote = path.join(root, 'remote.git');
+    git(root, ['init', '--bare', '-q', remote]);
+    git(pr.repo, ['remote', 'add', 'origin', remote]);
+    git(pr.repo, ['push', '-q', 'origin', `${pr.head}:refs/heads/main`]);
+    // The generated step with the store and upload on, as a trusted job could run it.
+    const run = runGeneratedMapStep(root, pr, (script) => script.replace(/ --no-(store|upload)\b/g, ''));
+    assert.match(
+      run.log,
+      /not uploaded: this capture ran another commit's capture spec \(STYLEPROOF_HEAD_SPEC_ON_BASE\)/,
+    );
+    const stored = spawnSync('git', ['ls-tree', '-r', '--name-only', 'styleproof-maps'], {
+      cwd: remote,
+      encoding: 'utf8',
+    });
+    const paths = stored.status === 0 ? stored.stdout.split('\n').filter(Boolean) : [];
+    assert.equal(
+      paths.some((file) => file.startsWith(`${pr.base}/`)),
+      false,
+      `no bundle for the base commit:\n${paths.join('\n')}`,
+    );
+    assert.equal(
+      paths.some((file) => file.startsWith(`${pr.head}/`)),
+      true,
+      'the head, captured with its own spec, is stored',
+    );
+  }),
+);

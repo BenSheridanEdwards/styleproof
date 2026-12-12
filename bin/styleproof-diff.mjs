@@ -65,8 +65,8 @@ const cli = defineCli({
     'allow-unasserted': {
       help: 'diagnostic mode: permit unasserted completeness / unknown determinism without exit 1 (JSON marks certifiesFully=false)',
     },
-    'hold-spec-change': {
-      help: 'when styleproof-ci recorded that the pull request changes the capture spec, exit 1 and record specChange.held: the change needs a person whatever the comparison found (the Action passes it in certify, review-gate and migration modes)',
+    'spec-change-advisory': {
+      help: "when the maps say the capture spec differs between the base and the pull request (one side was captured with the other side's spec), report it without holding: by default such a pair exits 1 and records specChange.held, whatever the comparison found (the Action passes this only when the run is advisory)",
     },
     'allow-unasserted-completeness': {
       help: "advisory mode (the Action passes it when mode is 'advisory'): a spec with no `expected` page list alone does not exit 1, and the output says which pages to declare; unknown determinism and every other gate still exit 1 (JSON marks certifiesFully=false and records pageList)",
@@ -149,10 +149,11 @@ const {
 // Advisory: an undeclared page list alone is flagged in plain words, not failed; every other gate stands.
 const pageListUndeclared = allowUnassertedCompleteness && coverageVerdict?.basis === 'unasserted';
 const pageList = pageListUndeclared ? read.pageList : null;
-// #1624: the pull request changes the capture spec, so both sides ran its version. A gating mode holds
-// that for a person, whatever the comparison found: the spec is the measuring instrument.
+// #1624: the maps say the capture spec differs between the base and the pull request, so both sides
+// ran the pull request's version. That is held for a person, whatever the comparison found (the spec
+// is the measuring instrument), unless the caller says the run is advisory.
 const specChange = read.specChange;
-const specChangeHeld = Boolean(opts['hold-spec-change']) && specChange !== null;
+const specChangeHeld = specChange !== null && !opts['spec-change-advisory'];
 const {
   surfaces,
   counts,
@@ -400,7 +401,12 @@ const notes =
   GATES.map((gate) => (gate.blocks || gate.alwaysNote ? (gate.note ?? '') : '')).join('');
 // True only when the run would exit 0 as a full certification (not diagnostic).
 const certifiesFully =
-  certificationEvidence.certifies && clean && !allowUnasserted && !declaredLegacyPairs && greenfieldNewSurfaces === 0;
+  certificationEvidence.certifies &&
+  clean &&
+  !allowUnasserted &&
+  !declaredLegacyPairs &&
+  greenfieldNewSurfaces === 0 &&
+  !specChangeHeld;
 
 // `null` when no capture carried inventory; `unacknowledged` is the gating set.
 const INVENTORY_NOTE =
@@ -529,8 +535,12 @@ function summaryLine() {
 printSection(summaryLine());
 if (specChange) {
   printSection(
-    `${specChangeHeld ? '✗' : 'ℹ'} the capture spec ${specChange.spec} changed in this pull request; both sides were measured with its version` +
-      (specChange.fileCount ? ` and with ${specChange.fileCount} other file(s) beside it` : '') +
+    `${specChangeHeld ? '✗' : 'ℹ'} the capture spec ${specChange.spec} differs between the base and this pull request; both sides were measured with the pull request's version` +
+      (specChange.fileCount === null
+        ? ' and with the files beside it (the list was not available)'
+        : specChange.fileCount
+          ? ` and with ${specChange.fileCount} other file(s) beside it`
+          : '') +
       (specChangeHeld ? ', so a person must review the change (held)' : ''),
   );
 }

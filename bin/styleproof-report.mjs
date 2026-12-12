@@ -62,7 +62,7 @@ const cli = defineCli({
       help: "advisory mode (the Action passes it when mode is 'advisory'): when the spec declares no `expected` page list, open the report with one plain line naming the pages to declare, and record them in report.json as pageList",
     },
     'spec-change-approval': {
-      help: 'when styleproof-ci recorded that the pull request changes the capture spec, the opening sentence also says that this is why approval is asked for (the Action passes it in review-gate and migration modes)',
+      help: "when the maps say the capture spec differs between the base and the pull request, the opening sentence also says that a reviewer's approval is needed for the change (the Action passes it where approval is the action and the run is not advisory)",
     },
   },
   notes: [

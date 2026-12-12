@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { fakeGitHub, resolveExpressions, runAction, runnerTempDir } from './composite-action-runner.mjs';
+import { markedCompatibilityKey } from '../dist/map-store/manifest.js';
 import { spawnSyncToCompletion } from './helpers.mjs';
 import { nodeTestEnv } from '../scripts/run-node-test.mjs';
 
@@ -283,7 +284,14 @@ function seedApproval(api: any, head: string, digest: string) {
 
 type Mode = 'review-gate' | 'certify' | 'advisory';
 /** Every action.yml step on the pull request's maps, with the inputs init generates for `mode`. */
-async function report(pr: PullRequest, mode: Mode, { approvedDigest }: { approvedDigest?: string } = {}) {
+type ReportOptions = {
+  approvedDigest?: string;
+  /** Delete the capture's sidecar before the report runs (a failed write, a hand-written artifact step). */
+  dropSidecar?: boolean;
+  /** Give the Action a head folder that is not beside the base folder. */
+  headApart?: boolean;
+};
+async function report(pr: PullRequest, mode: Mode, { approvedDigest, dropSidecar, headApart }: ReportOptions = {}) {
   const scaffold = fs.mkdtempSync(path.join(pr.work, 'init-'));
   fs.writeFileSync(path.join(scaffold, 'package.json'), JSON.stringify({ scripts: { build: 'true', start: 'true' } }));
   const init = spawnSync(process.execPath, [INIT, '--workflow', 'single', '--storage', 'artifact', '--mode', mode], {
@@ -303,9 +311,22 @@ async function report(pr: PullRequest, mode: Mode, { approvedDigest }: { approve
       : 'false',
     'steps.maps.outcome': 'success',
   };
+  if (dropSidecar || headApart) {
+    // A copy of the maps, so the pull request's own capture stays as it was for other runs.
+    const copy = fs.mkdtempSync(path.join(pr.work, 'maps-copy-'));
+    fs.cpSync(path.join(pr.mapsRoot, 'styleproof-maps'), path.join(copy, 'styleproof-maps'), { recursive: true });
+    if (dropSidecar) fs.rmSync(path.join(copy, 'styleproof-maps', 'styleproof-ci-outputs.json'));
+    values['runner.temp'] = copy;
+  }
   const inputs = Object.fromEntries(
     Object.entries(step.with).map(([name, value]) => [name, resolveExpressions(String(value), values)]),
   );
+  if (headApart) {
+    const apart = path.join(values['runner.temp'], 'elsewhere', 'head');
+    fs.mkdirSync(path.dirname(apart), { recursive: true });
+    fs.renameSync(inputs['fresh-dir'], apart);
+    inputs['fresh-dir'] = apart;
+  }
   const runnerTemp = runnerTempDir();
   const workspace = fs.mkdtempSync(path.join(pr.work, `workspace-${mode}-`));
   git(workspace, ['clone', '-q', pr.repo, '.']);
@@ -342,7 +363,7 @@ async function report(pr: PullRequest, mode: Mode, { approvedDigest }: { approve
 }
 
 const sentence = (others = '', approval = false) =>
-  `ℹ️ **This pull request changes the capture spec (\`e2e/styleproof.spec.ts\`)**, so both sides were measured with the pull request's version of it${others}. ` +
+  `ℹ️ **The capture spec (\`e2e/styleproof.spec.ts\`) differs between the base and this pull request**, so both sides were measured with the pull request's version of it${others}. ` +
   `Anything that version no longer measures (pages, widths, ignored elements, routes it skips) was not compared, so read the change to ${others ? 'those files' : 'it'}.` +
   (approval ? " A reviewer's approval is needed for this change, even where no style changed." : '');
 const HELPER = ' and of the 1 other file beside it that StyleProof takes with it (`e2e/helper.ts`)';
@@ -350,7 +371,9 @@ const CAPTURED_WITH_HEAD =
   /styleproof-ci: e2e\/styleproof\.spec\.ts differs between the base commit and [0-9a-f]{40}: capturing both sides with the [0-9a-f]{40} version of the spec and the files beside it/;
 const APPROVE_BOX = '- [ ] **Approve all changes**';
 const CERTIFY_SPEC_LINE =
-  "_Certify mode does not accept a pull request that changes the capture spec: the spec is what measures the change, so nothing done inside this pull request lets it through. Once merged it is the base's spec; to let a spec change through inside a pull request, use review-gate mode, where a reviewer approves it._";
+  "_Certify mode does not accept a pull request whose capture spec differs from the base's: the spec is what measures the change, so nothing done inside this pull request lets it through. If this pull request did not change the spec, updating the branch from the base resolves it. Once merged it is the base's spec; to let a spec change through inside a pull request, use review-gate mode, where a reviewer approves it._";
+const UNLISTED =
+  ' and of the files beside it that StyleProof takes with it (the list of those files was not available)';
 
 /** What review-gate and certify show for a pull request that changes the spec: held, never green on its own. */
 function expectHeld(gate: Run, certify: Run, others: string) {
@@ -554,5 +577,80 @@ test('advisory mode shows the sentence and holds nothing', async () => {
     expect(run.comment).not.toContain(APPROVE_BOX);
   } finally {
     fs.rmSync(pr.work, { recursive: true, force: true });
+  }
+});
+
+// The merger's cases (#1624 review at 39d967e9c): the fact that the base ran the head's spec is in the
+// base map itself, so every reader either holds the pair or refuses it, and a lost sidecar changes only
+// the list of files in the sentence.
+test.describe('a pair captured through the overlay', () => {
+  let pr: PullRequest;
+  test.beforeAll(async () => {
+    test.setTimeout(300_000);
+    pr = await pullRequest(
+      HELD['deletes a surface from the spec and restyles its page'].base,
+      HELD['deletes a surface from the spec and restyles its page'].head,
+    );
+  });
+  test.afterAll(() => {
+    // Kept on request, so a reader from another release can be run against this exact pair.
+    if (process.env.STYLEPROOF_KEEP_SPEC_CHANGE_PAIR)
+      fs.cpSync(path.join(pr.mapsRoot, 'styleproof-maps'), process.env.STYLEPROOF_KEEP_SPEC_CHANGE_PAIR, {
+        recursive: true,
+      });
+    fs.rmSync(pr.work, { recursive: true, force: true });
+  });
+  const manifest = (side: string) =>
+    JSON.parse(fs.readFileSync(path.join(pr.mapsRoot, 'styleproof-maps', side, 'styleproof-manifest.json'), 'utf8'));
+
+  test('read by styleproof-diff without the advisory opt-out: not clean, exit not 0', () => {
+    const json = path.join(pr.work, 'diff.json');
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(root, 'bin/styleproof-diff.mjs'),
+        ...['base', 'head'].map((side) => path.join(pr.mapsRoot, 'styleproof-maps', side)),
+        '--json',
+        json,
+      ],
+      { encoding: 'utf8', env: env() },
+    );
+    expect(run.status, run.stdout + run.stderr).toBe(1);
+    const diff = JSON.parse(fs.readFileSync(json, 'utf8'));
+    expect(diff.specChange.held).toBe(true);
+    expect(diff.certifiesFully).toBe(false);
+    expect(run.stdout + run.stderr).toContain('differs between the base and this pull request');
+    const advisory = spawnSync(
+      process.execPath,
+      [
+        path.join(root, 'bin/styleproof-diff.mjs'),
+        ...['base', 'head'].map((side) => path.join(pr.mapsRoot, 'styleproof-maps', side)),
+        '--spec-change-advisory',
+      ],
+      { encoding: 'utf8', env: env() },
+    );
+    expect(advisory.status, advisory.stdout + advisory.stderr).toBe(0);
+    expect(advisory.stdout + advisory.stderr).not.toContain('(held)');
+  });
+
+  test('read the way main and 10.3.0 read it (stored keys compared): refused, not green', () => {
+    const base = manifest('base');
+    const head = manifest('head');
+    // Those readers compare the stored keys and stop with "maps were captured with different capture
+    // compatibility contracts" when they differ (src/map-store/source-binding.ts on main).
+    expect(base.compatibilityKey).not.toBe(head.compatibilityKey);
+    expect(base.compatibilityKey).toBe(markedCompatibilityKey(head.compatibilityKey));
+    expect(base.specHash).toBe(head.specHash);
+  });
+
+  for (const [label, options] of [
+    ['with the sidecar deleted', { dropSidecar: true }],
+    ['with the two folders not siblings', { headApart: true }],
+  ] as const) {
+    test(`${label}: held in review-gate, failed in certify`, async () => {
+      const gate = await report(pr, 'review-gate', options);
+      const certify = await report(pr, 'certify', options);
+      expectHeld(gate, certify, UNLISTED);
+    });
   }
 });
