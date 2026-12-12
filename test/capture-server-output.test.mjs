@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { test } from 'node:test';
-import { captureServerOutput, serverOutputTail } from '../dist/runner/capture-server.js';
+import { captureServerOutput, serverOutputHoldMark, serverOutputTail } from '../dist/runner/capture-server.js';
 import { CLI_SPAWN_TIMEOUT_MS, mkNonGitTmp, mkTmp, rmTmp } from './helpers.mjs';
 
 // Issue #1615: Playwright drops a webServer command's standard output unless the config pipes
@@ -31,7 +31,7 @@ async function freePort() {
  * A project whose server command prints 70 build lines on stdout, then serves (logging each
  * request on stdout) or fails with `failure`. Five capture tests each request a page.
  */
-async function project(t, { failure, stdout, reporter, quiet = false, timeout, env = {} }) {
+async function project(t, { failure, stdout, reporter, quiet = false, timeout, graceful = false, env = {} }) {
   const dir = mkNonGitTmp('styleproof-server-output-');
   t.after(() => rmTmp(dir));
   const port = await freePort();
@@ -69,8 +69,8 @@ ${
 }
 `,
   );
-  const server = `{ command: ${JSON.stringify(`"${process.execPath}" server.mjs`)}, url: 'http://127.0.0.1:${port}/ready'${stdout ? `, stdout: '${stdout}'` : ''}${timeout ? `, timeout: ${timeout}` : ''} }`;
-  const reporterOption = reporter ? `reporter: '${reporter}', ` : '';
+  const server = `{ command: ${JSON.stringify(`"${process.execPath}" server.mjs`)}, url: 'http://127.0.0.1:${port}/ready'${stdout ? `, stdout: '${stdout}'` : ''}${timeout ? `, timeout: ${timeout}` : ''}${graceful ? ", gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 }" : ''} }`;
+  const reporterOption = reporter ? `reporter: ${JSON.stringify(reporter)}, ` : '';
   fs.writeFileSync(
     path.join(dir, 'playwright.styleproof.config.ts'),
     `export default { testDir: './e2e', ${reporterOption}${quiet ? 'quiet: true, ' : ''}webServer: ${server} };`,
@@ -505,3 +505,111 @@ for (const [name, command, extra, expected] of [
     assert.deepEqual(run.ran, expected.ran, 'no part after the stop signal started');
   });
 }
+
+// #1621: a server with its own `gracefulShutdown` is not wrapped, so its standard output used to be
+// lost. Playwright always pipes that output and only decides whether to report it, so StyleProof
+// asks it to report the output under a marked name and holds every marked line, printing them only
+// when the server does not start. The four commands above stop as they did; a run whose server
+// starts prints exactly what it printed before.
+test('gracefulShutdown: a server command that fails to start shows its own last output lines', async (t) => {
+  const { status, output } = await project(t, { failure: 'start', graceful: true, env: { CI: '1' } });
+  assert.equal(status, 1, output);
+  assert.match(output, /Process from config\.webServer was not able to start/);
+  assert.match(
+    output,
+    /\[WebServer\] Broken build, fix the error above\./,
+    "Playwright's own stderr line, named as before",
+  );
+  assert.match(output, /the server command's output \(last 50 of 71 lines\):/);
+  assert.match(output, /\[WebServer\] Error: cannot resolve \.\/tokens\.css from src\/Button\.css/);
+  assert.doesNotMatch(output, /~styleproof-/, 'the mark never reaches the log');
+});
+
+for (const [name, reporter, ci] of [
+  ['CI set, default (dot) reporter', undefined, '1'],
+  ['CI unset, default (list) reporter', undefined, ''],
+  ['list reporter', 'list', '1'],
+  ['github reporter', 'github', '1'],
+  ['junit reporter', 'junit', '1'],
+  ['html and dot reporters', [['html', { open: 'never', outputFolder: 'html-report' }], ['dot']], '1'],
+]) {
+  test(`gracefulShutdown, ${name}: a server that starts and logs every request leaves its output out of the log`, async (t) => {
+    const { status, output } = await project(t, { graceful: true, reporter, env: { CI: ci } });
+    assert.equal(status, 0, output);
+    assert.match(output, /5 passed|tests="5"/, 'the capture tests ran and requested pages');
+    assert.doesNotMatch(output, SERVER_LINE, 'no request line the server printed during the run');
+    assert.doesNotMatch(output, /build step/, 'no build line the server printed before it started');
+    assert.doesNotMatch(output, /~styleproof-|the server command/);
+  });
+}
+
+test('gracefulShutdown with a reporter that would keep the output: the config is left as it is, as before', async (t) => {
+  for (const reporter of ['line', 'json', 'blob', [['list'], ['json']]]) {
+    const { output } = await project(t, { failure: 'start', graceful: true, reporter, env: { CI: '1' } });
+    assert.doesNotMatch(output, /tokens\.css|the server command/, JSON.stringify(reporter));
+  }
+});
+
+test('captureServerOutput: holds a gracefulShutdown server only with a hold and a holding reporter', () => {
+  const graceful = { command: 'node server.mjs', gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 } };
+  const posix = { platform: 'linux', debug: '' };
+  const dir = mkTmp('styleproof-hold-');
+  try {
+    const file = path.join(dir, 'out.log');
+    assert.equal(captureServerOutput(graceful, file, posix), graceful, 'no hold: as before');
+    assert.deepEqual(captureServerOutput(graceful, file, { ...posix, hold: { mark: '~styleproof-ab' } }), {
+      ...graceful,
+      stdout: 'pipe',
+      name: 'WebServer~styleproof-ab',
+    });
+    assert.equal(fs.readFileSync(file, 'utf8'), '', 'an empty output file says the output is held');
+    assert.equal(
+      captureServerOutput({ ...graceful, name: 'App' }, file, { ...posix, hold: { mark: '~m' } }).name,
+      'App~m',
+    );
+    for (const reporter of ['line', 'json', 'blob', './custom.mjs', [['dot'], ['json']], 'list,line'])
+      assert.equal(captureServerOutput(graceful, file, { ...posix, hold: { mark: '~m', reporter } }), graceful);
+    for (const kept of [
+      { ...graceful, stdout: 'ignore' },
+      { ...graceful, wait: { stdout: /ready/ } },
+      { ...graceful, command: ['node'] },
+    ])
+      assert.equal(captureServerOutput(kept, file, { ...posix, hold: { mark: '~m' } }), kept);
+    assert.equal(captureServerOutput(graceful, file, { platform: 'win32', debug: '', hold: { mark: '~m' } }), graceful);
+    assert.equal(
+      captureServerOutput(graceful, file, { platform: 'linux', debug: 'pw:webserver', hold: { mark: '~m' } }),
+      graceful,
+    );
+  } finally {
+    rmTmp(dir);
+  }
+});
+
+test('serverOutputHoldMark: only where Playwright names the output and no other reporter gets it', () => {
+  assert.equal(serverOutputHoldMark([], {}, '1.52.0', 'ab'), '~styleproof-ab');
+  assert.equal(serverOutputHoldMark([], {}, '1.61.1', 'ab'), '~styleproof-ab');
+  assert.equal(serverOutputHoldMark([], {}, '2.0.0', 'ab'), '~styleproof-ab');
+  assert.equal(serverOutputHoldMark([], {}, '1.51.1', 'ab'), undefined, 'before 1.52 the name is ignored');
+  assert.equal(serverOutputHoldMark([], {}, undefined, 'ab'), undefined);
+  assert.equal(serverOutputHoldMark([], { PW_TEST_REPORTER: './r.mjs' }, '1.61.1', 'ab'), undefined);
+  assert.equal(serverOutputHoldMark(['--reporter', 'dot'], {}, '1.61.1', 'ab'), '~styleproof-ab');
+  assert.equal(serverOutputHoldMark(['--reporter=list,github'], {}, '1.61.1', 'ab'), '~styleproof-ab');
+  assert.equal(serverOutputHoldMark(['--reporter', 'line'], {}, '1.61.1', 'ab'), undefined);
+  assert.equal(serverOutputHoldMark(['--reporter=json'], {}, '1.61.1', 'ab'), undefined);
+});
+
+test('serverOutputTail relay: holds marked standard output, restores the name on standard error', () => {
+  const tail = serverOutputTail(path.join(os.tmpdir(), 'styleproof-none'), '~styleproof-ab');
+  assert.equal(tail.relay('stderr', '[WebServer~styleproof-ab] warn\n'), '[WebServer] warn\n');
+  assert.equal(tail.relay('stdout', '[WebServer~styleproof-ab] build step 1\n'), '');
+  assert.equal(tail.relay('stdout', '··\u001b[2m[App~styleproof-ab] \u001b[22mbuild step 2\n'), '··');
+  assert.equal(tail.relay('stdout', '  1 passed (1.0s)\n'), '  1 passed (1.0s)\n');
+  assert.equal(tail.relay('stdout', '[WebServer] not ours\n'), '[WebServer] not ours\n');
+  tail.see('Error: Process from config.webServer was not able to start. Exit code: 1');
+  assert.deepEqual(tail.failureLines('styleproof-map'), [
+    "styleproof-map: the server command's output (2 lines):\n",
+    '[WebServer] build step 1\n',
+    '[WebServer] build step 2\n',
+    'styleproof-map: the server command did not start; its own error is in its output above.\n',
+  ]);
+});

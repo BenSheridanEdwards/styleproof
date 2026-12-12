@@ -83,6 +83,8 @@ test('runCapture wrapper and persistence isolate primary and oracle coverage', a
       'pathToFileURL',
       'os',
       'serverOutputTail',
+      'serverOutputHoldMark',
+      'createRequire',
       moduleSource + '\nreturn runCapture;',
     )(
       fs,
@@ -137,6 +139,8 @@ test('runCapture wrapper and persistence isolate primary and oracle coverage', a
       (await import('node:url')).pathToFileURL,
       os,
       (await import('../dist/runner/capture-server.js')).serverOutputTail,
+      (await import('../dist/runner/capture-server.js')).serverOutputHoldMark,
+      (await import('node:module')).createRequire,
     );
     for (const label of ['primary', path.join(root, 'oracle')]) await runCapture(label);
     for (const label of ['primary', 'oracle']) {

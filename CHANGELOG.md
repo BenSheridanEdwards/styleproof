@@ -22,6 +22,15 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
     download step and are unchanged.
   - Version 8 needs GitHub Actions runner 2.327.1 or newer; hosted runners already have it, and a
     self-hosted runner older than that must be updated before the upgrade.
+- A capture whose server sets `gracefulShutdown` now shows that server's last output lines when it
+  fails to start, as every other server already did since 10.3.0
+  ([#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621)). Such a server is still not
+  wrapped in a shell, so it runs and stops exactly as before: the capture asks Playwright to report its
+  standard output under a marked name, which changes nothing about the process, and holds those lines
+  until it knows whether the server started. A run whose server starts prints exactly what it printed
+  before. This needs Playwright 1.52 or later and a reporter that writes that output to the terminal
+  or ignores it (the defaults, `dot`, `list`, `github`, `junit`, `html`, `null`); with `line`, `json`,
+  `blob`, a custom reporter or `PW_TEST_REPORTER`, nothing changes.
 
 ## [10.3.0] - 2026-12-12
 
