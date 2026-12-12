@@ -15,6 +15,7 @@ import yaml from 'js-yaml';
 import { COVERAGE_LEDGER } from '../dist/coverage.js';
 import { READ_ONLY_RUN_NOTICE } from '../dist/action-context.js';
 import { POLICY_UNREAD_LINE } from '../dist/policy-snapshot.js';
+import { markedCompatibilityKey } from '../dist/map-store/manifest.js';
 import { fakeGitHub, resolveExpressions, runAction, runnerTempDir } from './composite-action-runner.mjs';
 import { fixtureCommitSha, mkTmp, rmTmp } from './helpers.mjs';
 
@@ -24,6 +25,10 @@ const REPOSITORY = 'BenSheridanEdwards/StyleProof';
 const BASE = fixtureCommitSha('base-sha');
 const HEAD = fixtureCommitSha('head-sha');
 const PR = 7;
+
+const KEY = '0000000000000000';
+/** `specChanged`: true marks the base and writes the sidecar; 'base' or 'head' marks that side only. */
+const markedSide = (specChanged) => (specChanged === true ? 'base' : specChanged || null);
 
 const nav = (keys) => keys.map((key) => ({ key: `nav-button:${key}`, kind: 'nav-button', label: key }));
 const map = (color, items, metadata) =>
@@ -42,7 +47,7 @@ const map = (color, items, metadata) =>
  */
 function writeMaps(
   mapsRoot,
-  { headColor, headItems = ['home'], newPages = [], baseCaptureFailed = false, residue = false },
+  { headColor, headItems = ['home'], newPages = [], baseCaptureFailed = false, residue = false, specChanged = false },
 ) {
   const expected = ['index', ...newPages];
   for (const [side, sha, color, items, pages] of [
@@ -78,12 +83,19 @@ function writeMaps(
         nodeMajor: process.versions.node.split('.')[0],
         screenshots: true,
         har: false,
-        compatibilityKey: '0000000000000000',
+        // #1624: the side captured with the other side's spec carries the marked key.
+        compatibilityKey: markedSide(specChanged) === side ? markedCompatibilityKey(KEY) : KEY,
         createdAt: '2026-01-01T00:00:00.000Z',
       }),
     );
   }
-  fs.writeFileSync(path.join(mapsRoot, 'styleproof-ci-outputs.json'), JSON.stringify({ baseCaptureFailed }));
+  // A pull request that edits the capture spec: styleproof-ci ran the head's spec on both sides (#1624).
+  const helper = { path: 'e2e/helper.ts', blob: 'b'.repeat(40), changed: true };
+  const record =
+    specChanged === true
+      ? { specChanged: { spec: 'e2e/styleproof.spec.ts', base: BASE, head: HEAD, fileCount: 1, files: [helper] } }
+      : {};
+  fs.writeFileSync(path.join(mapsRoot, 'styleproof-ci-outputs.json'), JSON.stringify({ baseCaptureFailed, ...record }));
 }
 
 /** The pull request's head checkout: its settings files, and StyleProof installed. */
@@ -380,6 +392,123 @@ for (const [label, gate, mode] of MODES) {
     assert.match(footer, expected.lastLine);
   });
 }
+
+// A pull request whose capture spec differs from the base's (#1624): the base map carries the marked
+// compatibility key, and the capture job's sidecar, which the artifact carries, lists the files taken
+// with the spec. The report job, which has no checkout, reads both like the one-job layout: the comment
+// opens with the same sentence, and every gating mode holds the run for a person although no style
+// changed. Advisory only says so.
+const SPEC_LINE = (others) =>
+  `ℹ️ **The capture spec (\`e2e/styleproof.spec.ts\`) differs between the base and this pull request**, so both sides were measured with the pull request's version of it${others}. Anything that version no longer measures (pages, widths, ignored elements, routes it skips) was not compared, so read the change to those files.`;
+const LISTED = ' and of the 1 other file beside it that StyleProof takes with it (`e2e/helper.ts`, changed here)';
+const UNLISTED =
+  ' and of the files beside it that StyleProof takes with it (the list of those files was not available)';
+const APPROVAL_CLAUSE = " A reviewer's approval is needed for this change, even where no style changed.";
+const SPEC_CERTIFY_LINE =
+  "_Certify mode does not accept a pull request whose capture spec differs from the base's: the spec is what measures the change, so nothing done inside this pull request lets it through. If this pull request did not change the spec, updating the branch from the base resolves it. Once merged it is the base's spec; to let a spec change through inside a pull request, use review-gate mode, where a reviewer approves it._";
+const SPEC_HELD = {
+  advisory: {
+    verdict: 'NO_REVIEWABLE_STYLE_CHANGES',
+    failed: false,
+    finalStatus: 'success',
+    box: false,
+    approval: false,
+  },
+  certify: { verdict: 'STYLE_REVIEW_REQUIRED', failed: true, finalStatus: undefined, box: false, approval: false },
+  'review-gate': { verdict: 'STYLE_REVIEW_REQUIRED', failed: false, finalStatus: 'failure', box: true, approval: true },
+  migration: { verdict: 'STYLE_REVIEW_REQUIRED', failed: false, finalStatus: 'failure', box: true, approval: true },
+};
+// No style change and no removal: only the spec differs.
+const SPEC_ONLY = {
+  headColor: 'red',
+  headItems: ['home', 'pricing'],
+  files: { 'styleproof.config.ts': 'export default {};\n' },
+};
+
+/** Both layouts on the same maps; asserts they agree and returns the one-job outcome and its comment. */
+async function bothLayouts(scenario, gate, mode) {
+  const single = await runLayout('single', scenario, gate, { mode });
+  const twoJob = await runLayout('two-job', scenario, gate, { mode });
+  const one = outcome(single);
+  assert.deepEqual(outcome(twoJob), one, `one-job log:\n${single.log}\n\ntwo-job log:\n${twoJob.log}`);
+  return { one, comment: one.comments.at(-1), log: single.log };
+}
+
+function assertSpecOutcome({ one, comment, log }, expected, sentence) {
+  assert.deepEqual(comment.split('\n').slice(1, 5), ['## 🗺️ StyleProof report', '', sentence, ''], comment);
+  assert.ok(one.report.includes(`\n${sentence}\n`), 'report.md and the run summary carry it too');
+  assert.deepEqual(
+    {
+      verdict: one.verdict,
+      failed: one.failed,
+      finalStatus: one.statuses.at(-1)?.state,
+      box: comment.includes('- [ ] **Approve all changes**'),
+    },
+    { verdict: expected.verdict, failed: expected.failed, finalStatus: expected.finalStatus, box: expected.box },
+    log,
+  );
+}
+
+for (const [label, gate, mode] of MODES) {
+  test(`two-job and one-job hold a pull request whose capture spec differs alike, ${mode ?? label} mode (#1624)`, async () => {
+    const run = await bothLayouts({ ...SPEC_ONLY, specChanged: true }, gate, mode);
+    const expected = SPEC_HELD[mode ?? label];
+    const sentence = SPEC_LINE(LISTED) + (expected.approval ? APPROVAL_CLAUSE : '');
+    assertSpecOutcome(run, expected, sentence);
+    if ((mode ?? label) === 'certify')
+      assert.match(run.comment, new RegExp(SPEC_CERTIFY_LINE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    // Without the marker the same maps are clean in every mode: the hold comes from the spec change alone.
+    const unchanged = outcome(await runLayout('two-job', SPEC_ONLY, gate, { mode }));
+    assert.equal(unchanged.verdict, 'NO_REVIEWABLE_STYLE_CHANGES');
+    assert.equal(unchanged.failed, false);
+    if ((mode ?? label) === 'advisory') {
+      const withoutNote = (text) => text?.replace(`${sentence}\n\n`, '');
+      assert.doesNotMatch(run.one.diff, /\(held\)/);
+      assert.deepEqual(
+        {
+          ...run.one,
+          comments: run.one.comments.map(withoutNote),
+          report: withoutNote(run.one.report),
+          summary: withoutNote(run.one.summary),
+          diff: run.one.diff?.replace(/\nℹ the capture spec [^\n]*\n/, ''),
+        },
+        unchanged,
+        'advisory: the sentence and the diff log line saying so are the only differences',
+      );
+    }
+  });
+}
+
+// The marker is in the base map itself, so a lost sidecar cannot turn the run green: the list of files
+// is missing from the sentence, and the run is held all the same.
+for (const [label, gate] of [
+  ['review-gate', 'review-gate'],
+  ['certify', 'certify'],
+]) {
+  test(`spec change with the sidecar missing: still held, ${label} mode (#1624)`, async () => {
+    const run = await bothLayouts({ ...SPEC_ONLY, specChanged: 'base' }, gate);
+    const expected = SPEC_HELD[label];
+    assertSpecOutcome(run, expected, SPEC_LINE(UNLISTED) + (expected.approval ? APPROVAL_CLAUSE : ''));
+  });
+  test(`spec change marked on the head side only: not clean, ${label} mode (#1624)`, async () => {
+    const run = await bothLayouts({ ...SPEC_ONLY, specChanged: 'head' }, gate);
+    const expected = SPEC_HELD[label];
+    assertSpecOutcome(run, expected, SPEC_LINE(UNLISTED) + (expected.approval ? APPROVAL_CLAUSE : ''));
+  });
+}
+
+// Config `blocking: "advisory"` makes a review-gate run advisory: no box, a green status, so the
+// sentence asks for no approval and nothing is held, exactly as `mode: advisory`.
+test('spec change under review-gate with config blocking advisory: green, no box, not held (#1624)', async () => {
+  const scenario = {
+    ...SPEC_ONLY,
+    specChanged: true,
+    files: { 'styleproof.config.ts': "export default { blocking: 'advisory' };\n" },
+  };
+  const run = await bothLayouts(scenario, 'review-gate');
+  assertSpecOutcome(run, SPEC_HELD.advisory, SPEC_LINE(LISTED));
+  assert.doesNotMatch(run.one.diff, /\(held\)/);
+});
 
 // A critical-states file at a path with a space (#1592 review): the capture job carries it, so
 // the critical gate holds in both layouts. Before, the snapshot was dropped with a warning and the

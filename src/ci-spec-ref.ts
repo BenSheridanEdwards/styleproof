@@ -100,6 +100,43 @@ function listHarnessPaths(spec: string, specRef: string, cwd: string, cwdPrefix:
     .map((entry) => (cwdPrefix && entry.startsWith(cwdPrefix) ? entry.slice(cwdPrefix.length) : entry));
 }
 
+/** Every blob under `scope` at `ref`, by cwd-relative path, from one `git ls-tree`. */
+function treeBlobs(cwd: string, ref: string, cwdPrefix: string, scope: string): Map<string, string> {
+  const listed = runGit(cwd, ['ls-tree', '-r', '-z', '--full-tree', ref, '--', `${cwdPrefix}${scope}`]);
+  const blobs = new Map<string, string>();
+  for (const entry of listed.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    const [, type, blob] = entry.slice(0, tab).split(' ');
+    const file = entry.slice(tab + 1).replace(/\\/g, '/');
+    if (type === 'blob') blobs.set(cwdPrefix && file.startsWith(cwdPrefix) ? file.slice(cwdPrefix.length) : file, blob);
+  }
+  return blobs;
+}
+
+/** A file the overlay takes from `specRef`: its cwd-relative path, its blob there, and whether `base` differs. */
+export type SpecRefHarnessFile = { path: string; blob: string; changed: boolean };
+
+/** The files `applySpecRefOverlay` takes from `specRef` (the spec and its colocated harness), with
+ *  their blobs at `specRef` and whether each differs at `base` (absent there counts as changed). */
+export function specRefHarnessFiles(options: {
+  spec: string;
+  specRef: string;
+  base: string;
+  cwd: string;
+}): SpecRefHarnessFile[] {
+  const { specRef, base, cwd } = options;
+  const spec = normalizeRepoRelativeSpec(options.spec, cwd);
+  const cwdPrefix = runGit(cwd, ['rev-parse', '--show-prefix']).stdout.trim().replace(/\\/g, '/');
+  const blobs = (ref: string) =>
+    treeBlobs(cwd, ref, cwdPrefix, path.posix.dirname(spec) === '.' ? spec : path.posix.dirname(spec));
+  const atRef = blobs(specRef);
+  const atBase = blobs(base);
+  return [...new Set([spec, ...listHarnessPaths(spec, specRef, cwd, cwdPrefix)])].sort().map((file) => {
+    const blob = atRef.get(file) ?? '';
+    return { path: file, blob, changed: atBase.get(file) !== blob };
+  });
+}
+
 /** Overlay `spec` and its colocated harness with blobs from `specRef`, leaving application
  *  code and package metadata pinned to the base checkout. Tracked base files are marked
  *  assume-unchanged; head-only files are covered by `dirtyAllow`. Run `restore` before
