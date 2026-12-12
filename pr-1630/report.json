@@ -35,27 +35,27 @@
     "contentGeometryUncertain": false,
     "liveTextFreezeViolated": false,
     "incomparableSurfaces": 0,
-    "unprovenSurfaces": 0,
-    "requiredUnprovenSurfaces": 0,
+    "unprovenSurfaces": 1,
+    "requiredUnprovenSurfaces": 1,
     "globalRequiredUnprovenSurfaces": 0,
-    "status": "comparable",
+    "status": "unproven",
     "requireStateIdentity": false,
-    "blocksCertification": false,
+    "blocksCertification": true,
     "counts": {
-      "comparable": 1,
+      "comparable": 0,
       "incomparable": 0,
-      "unproven": 0,
+      "unproven": 1,
       "notRequired": 0,
-      "requiredUnproven": 0,
+      "requiredUnproven": 1,
       "globalRequiredUnproven": 0
     }
   },
   "comparability": [
     {
       "surface": "home@320",
-      "status": "comparable",
+      "status": "unproven",
       "required": true,
-      "reason": "explicit-state-match"
+      "reason": "state-identity-missing"
     }
   ],
   "reportConsistency": {
@@ -82,9 +82,13 @@
   },
   "legacyPairs": {
     "armed": true,
-    "legacyPairs": [],
+    "legacyPairs": [
+      "home@320"
+    ],
     "declared": [],
-    "undeclared": [],
+    "undeclared": [
+      "home@320"
+    ],
     "staleAcknowledgements": []
   },
   "sourceBinding": {
@@ -105,21 +109,21 @@
     "version": 1,
     "before": {
       "algorithm": "sha256",
-      "digest": "093f8dee2d9803dbcbcb006986b8a49f21bb07f90c9a5d195b985d32f4e8dff4",
+      "digest": "23aeddb3880270460a24f23551899588175aa7d6b41e598c2a145a802e4e7bbf",
       "fileCount": 5,
       "mapCount": 1,
-      "byteCount": 1579
+      "byteCount": 1483
     },
     "after": {
       "algorithm": "sha256",
-      "digest": "6d0b2e09c60d96ff2b69db62f1aaaff86f7d80bf77972c11877f4b6bb06f40b1",
+      "digest": "5dfe2676ad439d0a525c449218f1878bfa093889837b21bc02e869950c1d00dd",
       "fileCount": 5,
       "mapCount": 1,
-      "byteCount": 1567
+      "byteCount": 1483
     }
   },
-  "actionTrustState": "INVENTORY_REMOVAL_UNACKNOWLEDGED",
-  "reviewDigest": "5987d4d7a10a16a5fc2dbb55356d47a74fa62e32b3589dacac3bb71c1004c4ee",
+  "actionTrustState": "CERTIFICATION_FAILED",
+  "reviewDigest": "4079ca67b9c27384e10fe84ad34b78fca70abbfdbaa236d5479b5ef09e02c323",
   "certifiesFully": false,
   "pageListUndeclared": false,
   "untrustedCapture": false
