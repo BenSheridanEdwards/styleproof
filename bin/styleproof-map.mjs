@@ -9,13 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
-import {
-  capturePlaywrightConfig,
-  captureServerRefusal,
-  serverOutputHoldMark,
-  serverOutputTail,
-} from '../dist/runner/capture-server.js';
+import { capturePlaywrightConfig, captureServerRefusal, serverOutputTail } from '../dist/runner/capture-server.js';
 import { projectPlaywrightAsync } from './project-playwright.mjs';
 import { selectCaptureWorkers } from '../dist/capture-workers.js';
 import { missingSpecMessage, nonLinuxUploadWarning, playwrightMissingMessage } from '../dist/cli-errors.js';
@@ -467,14 +461,7 @@ const runCapture = async (label, extraEnv = {}) => {
     ? path.join(path.dirname(selectedConfig), `.styleproof-capture-${process.pid}-${randomUUID()}.config.mjs`)
     : undefined;
   const serverOutputFile = path.join(os.tmpdir(), `styleproof-server-output-${process.pid}-${randomUUID()}.log`);
-  // A server with its own gracefulShutdown is not wrapped; its output is held instead (#1621).
-  const holdMark = serverOutputHoldMark(
-    playwrightArgs,
-    process.env,
-    installedPlaywrightVersion(),
-    randomUUID().slice(0, 8),
-  );
-  const serverOutput = serverOutputTail(serverOutputFile, holdMark);
+  const serverOutput = serverOutputTail(serverOutputFile);
   const cleanup = () => {
     if (wrapper) fs.rmSync(wrapper, { force: true });
     fs.rmSync(serverOutputFile, { force: true });
@@ -486,17 +473,16 @@ const runCapture = async (label, extraEnv = {}) => {
   let interruptedSignal;
   const emit = (stream, line) => {
     serverOutput.see(line);
-    const relayed = serverOutput.relay(stream, line);
     const displayLine = wrapper
-      ? relayed
+      ? line
           .replaceAll(wrapper, () => selectedConfig)
           .replaceAll(path.basename(wrapper), () => path.basename(selectedConfig))
-      : relayed;
+      : line;
     const refusal = !externalServer && captureServerRefusal(line);
     if (refusal) {
       foreignServer = true;
       console.error(`${NAME}: ${refusal}`);
-    } else if (displayLine) process[stream].write(displayLine);
+    } else process[stream].write(displayLine);
   };
   try {
     if (wrapper) {
@@ -510,7 +496,7 @@ const config = await (imported?.default ?? imported);
 const instrument = server => serverCoverageConfig(server, ${JSON.stringify(path.join(runDir, 'server-v8'))}, ${externalServer});
 export default config && typeof config === 'object' ? { ...config, webServer: config.webServer && captureServerOutput(Array.isArray(config.webServer)
   ? config.webServer.map(instrument)
-  : instrument(config.webServer), ${JSON.stringify(serverOutputFile)}, { configured: config.webServer, hold: ${holdOption(holdMark)} }) } : config;
+  : instrument(config.webServer), ${JSON.stringify(serverOutputFile)}, { configured: config.webServer }) } : config;
 `,
         );
       } catch (error) {
@@ -553,21 +539,6 @@ export default config && typeof config === 'object' ? { ...config, webServer: co
     if (interruptedSignal) process.kill(process.pid, interruptedSignal);
   }
 };
-
-/** The wrapper config's `hold` option: the run's mark and the config's own reporter, or none. */
-function holdOption(mark) {
-  return mark ? `{ mark: ${JSON.stringify(mark)}, reporter: config.reporter }` : 'undefined';
-}
-
-/** The @playwright/test version this project's capture runs, or undefined when it cannot be read. */
-function installedPlaywrightVersion() {
-  try {
-    const file = createRequire(path.join(process.cwd(), 'package.json')).resolve('@playwright/test/package.json');
-    return JSON.parse(fs.readFileSync(file, 'utf8')).version;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Capture test titles are `<surface> @ <width|auto>`; any other failed or unfinished test is unexplained. */
 function failureLedgered(outcome, failures) {
