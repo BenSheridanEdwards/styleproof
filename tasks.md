@@ -196,11 +196,6 @@ breaks. Ordered by what a user meets first.
 
 ## In progress
 
-- [#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621): a capture whose server sets
-  `gracefulShutdown` and fails to start points at `stdout: 'pipe'`; the server runs exactly as configured.
-  The first attempt held the server's output and was dropped after its independent review. Branch
-  `fix/1621-graceful-output-tail`.
-
 - A pull request that edits the capture spec gets a report instead of failing with "maps were captured
   with different capture compatibility contracts" (#1624). `styleproof-ci` captures both sides with the pull
   request's spec when the spec's bytes differ from the base's, says so in the capture log and at the top of
@@ -403,6 +398,13 @@ breaks. Ordered by what a user meets first.
 
 ## Done
 
+- 2026-12-12: merged [pull request #1627](https://github.com/BenSheridanEdwards/StyleProof/pull/1627) (main
+  c30bc1ad8), closing [#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621): a capture whose
+  server config sets `gracefulShutdown` and fails to start or is not ready in time ends with one line pointing at
+  `stdout: 'pipe'`; the servers run exactly as configured. The first attempt held the server's output and was
+  dropped after its independent review. Follow-up: [#1632](https://github.com/BenSheridanEdwards/StyleProof/issues/1632)
+  (on Windows no server is wrapped, yet only a `gracefulShutdown` config gets the pointer, with a reason that is not
+  the real one there; not run on Windows).
 - 2026-12-12: merged [pull request #1626](https://github.com/BenSheridanEdwards/StyleProof/pull/1626) (main
   4f9a5d11c), the [#1619](https://github.com/BenSheridanEdwards/StyleProof/issues/1619) follow-up: the generated
   two-job and split workflows use `actions/download-artifact@v8` (Node.js 24) instead of `@v6` (Node.js 20), so their
