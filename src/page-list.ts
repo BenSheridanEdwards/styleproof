@@ -147,13 +147,37 @@ function fenced(text: string, language: string): string[] {
   return [`${fence}${language}`, text, fence];
 }
 
-/** The note for pages the base had and this run no longer has, left out of the list. */
+/** Removed pages the note names; the rest are counted (report.json has them all). */
+const MAX_NAMED_REMOVED_PAGES = 10;
+
+/** A page key as the comment shows it: `<!--` and `-->` would open or close an HTML comment in the
+ *  rendered comment (and could pass for one of StyleProof's own markers), so a space breaks them. */
+const shownKey = (key: string): string => key.replaceAll('<!--', '<!- -').replaceAll('-->', '- ->');
+const altered = (key: string): boolean => shownKey(key) !== key;
+
+/** The note for pages the base had and this run no longer has, left out of the list; bounded. */
 function removedPagesNote(removed: string[]): string[] {
   if (!removed.length) return [];
   const one = removed.length === 1;
+  const named = removed.slice(0, MAX_NAMED_REMOVED_PAGES).map((key) => codeValue(shownKey(key)));
+  const rest = removed.length - named.length;
+  const list =
+    rest > 0
+      ? `${named.join(', ')} and ${rest} more (report.json lists all of them under \`pageList.removed\`)`
+      : named.join(', ');
   return [
     '',
-    `This run no longer has ${removed.map(codeValue).join(', ')}, so the list leaves ${one ? 'it' : 'them'} out; add ${one ? 'it' : 'them'} back if ${one ? 'that page' : 'those pages'} should still exist.`,
+    `This run no longer has ${list}, so the list leaves ${one ? 'it' : 'them'} out; add ${one ? 'it' : 'them'} back if ${one ? 'that page' : 'those pages'} should still exist.`,
+  ];
+}
+
+/** Says which shown keys were changed so the comment could carry them, when any were. */
+function alteredKeysNote(keys: string[]): string[] {
+  const count = keys.filter(altered).length;
+  if (!count) return [];
+  return [
+    '',
+    `${count === 1 ? '1 page key contains' : `${count} page keys contain`} \`<!--\` or \`-->\`, which this comment cannot show as written, so a space was added inside each; write ${count === 1 ? 'that key' : 'those keys'} as report.json has ${count === 1 ? 'it' : 'them'} under \`pageList.pages\` or \`pageList.removed\`.`,
   ];
 }
 
@@ -161,27 +185,27 @@ function removedPagesNote(removed: string[]): string[] {
  * Review-gate, migration and certify (#1623): when the spec declares no page list and that is the
  * only thing keeping the run from a normal result, the comment opens with what is wrong, what to do
  * and a paste-ready `expected` list of the pages this run captured. The list is bounded; past
- * {@link MAX_PASTED_PAGE_LIST_CHARS} the remaining keys are counted and report.json has them all.
+ * {@link MAX_PASTED_PAGE_LIST_CHARS} it says it is only the first keys, that pasting them alone is
+ * not enough, and that report.json has them all.
  * `approval`: the mode asks a reviewer to approve (review-gate, migration); otherwise it certifies.
  */
 function formatRequiredPageListTop(list: UndeclaredPageList, { approval }: { approval: boolean }): string[] {
   const outcome = approval ? 'This pull request cannot be approved yet' : 'This pull request cannot pass yet';
   const found = list.found === 'links' ? "it found by following your site's own links" : 'it captured';
   const where = list.spec ? codeValue(list.spec) : 'your StyleProof capture spec';
-  const shown = pasteablePages(list.pages);
-  const more = list.pages.length - shown.length;
+  const shown = pasteablePages(list.pages.map(shownKey));
+  const next = `commit and push; the next run can then ${approval ? 'be approved' : 'pass'}`;
+  const instruction =
+    shown.length < list.pages.length
+      ? `Add every page key to the capture options in ${where}, ${next}. Below are only the first ${shown.length} of ${list.pages.length}, so pasting this line alone is not enough; report.json in the report artifact lists all of them under \`pageList.pages\`:`
+      : `Add this line to the capture options in ${where}, ${next}:`;
   return [
     `⚠ **${outcome}: the capture spec declares no page list.** StyleProof compared the ${pageCount(list.pages.length)} ${found}, but without a declared list it cannot tell whether those are all of your pages.`,
     '',
-    `Add this line to the capture options in ${where}, commit and push; the next run can then ${approval ? 'be approved' : 'pass'}:`,
+    instruction,
     '',
     ...fenced(`${expectedSnippet(shown)},`, 'ts'),
-    ...(more > 0
-      ? [
-          '',
-          `That is the first ${shown.length} of ${list.pages.length} page keys; report.json in the report artifact lists all of them under \`pageList.pages\`.`,
-        ]
-      : []),
+    ...alteredKeysNote([...list.pages.slice(0, shown.length), ...list.removed.slice(0, MAX_NAMED_REMOVED_PAGES)]),
     ...removedPagesNote(list.removed),
   ];
 }
