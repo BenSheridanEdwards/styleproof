@@ -70,11 +70,19 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - `styleproof-init --mode review-gate` or `--mode certify`, `--upgrade` and `--check` end with a
     "Required next step" naming the spec file, the line with the example `expected` list, and how to
     get the page keys: the first pull request's comment lists them, or, locally, `npx styleproof capture` and then `styleproof compare` on that capture with `--allow-unasserted-completeness` print them. `--check` keeps its exit code.
+    In review-gate mode, when the StyleProof config has `blocking: 'advisory'` (a default install
+    writes it), the step first names that file and line to remove: until then the run is advisory and
+    its comment carries no list (#1631). A spec that declares `expected` as shorthand (`expected,`) or
+    as a quoted key gets no step.
   - When the missing page list is the only thing keeping a pull request from a normal result, the
     comment opens with "This pull request cannot be approved yet: the capture spec declares no page
     list." (certify: "cannot pass yet") and a paste-ready `expected` list of the pages the run
     captured, and its last line says what turns the check green and, in review-gate mode, that a tick only counts once `.github/workflows/styleproof-approve.yml` is on the default branch (before that, ticking the box does nothing). Past about 4,000 characters the
-    list names the first keys and counts the rest, which report.json has under `pageList.pages`.
+    list holds only the first keys, and the comment says pasting it alone is not enough and that
+    report.json has them all under `pageList.pages`. Pages the base had and this run no longer has
+    are named up to ten and counted past that (report.json has them under `pageList.removed`). A key
+    containing `<!--` or `-->` is shown with a space inside those, and the comment says so. Certify
+    shows this comment whatever the config's `blocking` says, as its status and "Fail on diff" do.
     The findings and images are as before.
   - The `StyleProof` commit status for that case reads "Cannot be approved yet: the capture spec
     declares no page list. Add `expected` (the comment has the list)" (certify: "Cannot pass yet:
