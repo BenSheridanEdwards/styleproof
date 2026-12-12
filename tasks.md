@@ -196,6 +196,11 @@ breaks. Ordered by what a user meets first.
 
 ## In progress
 
+- [#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621): a capture whose server sets
+  `gracefulShutdown` and fails to start points at `stdout: 'pipe'`; the server runs exactly as configured.
+  The first attempt held the server's output and was dropped after its independent review. Branch
+  `fix/1621-graceful-output-tail`.
+
 - [#1619](https://github.com/BenSheridanEdwards/StyleProof/issues/1619) follow-up: the generated two-job and split
   workflows use `actions/download-artifact@v8` (Node.js 24) instead of `@v6` (Node.js 20), so their report job no
   longer shows GitHub's Node.js 20 deprecation warning. Branch `fix/1619-artifact-node24`.

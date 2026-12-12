@@ -9,6 +9,17 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- A capture whose server sets `gracefulShutdown` and fails to start, or is not ready in time, now says
+  how to see that server's own output
+  ([#1621](https://github.com/BenSheridanEdwards/StyleProof/issues/1621)). Such a server still runs
+  exactly as configured, so its standard output is not shown: keeping it would mean wrapping the command
+  or filtering Playwright's output, and either can change a run whose server starts. After Playwright's
+  own lines, the capture prints one line saying so, and that adding `stdout: 'pipe'` to that server's
+  `webServer` entry shows its output on the next run, with a reporter that prints to the terminal
+  (`list`, `line` or `dot`) and without `quiet: true`. It appears only when such a server has no
+  `stdout` of its own and `DEBUG` does not already print its output. Other servers in the same config are now wrapped as usual, so their last
+  output lines still show; before, one `gracefulShutdown` server left every server in the config
+  unwrapped. A run whose server starts prints exactly what it did before.
 - The two-job and split workflows that `styleproof-init` writes download the capture's artifact with
   `actions/download-artifact@v8` instead of `@v6`. Version 6 runs on Node.js 20, so every report job
   showed GitHub's Node.js 20 deprecation warning; version 8 runs on Node.js 24, as every other action

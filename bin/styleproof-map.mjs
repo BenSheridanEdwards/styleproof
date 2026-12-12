@@ -9,7 +9,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { capturePlaywrightConfig, captureServerRefusal, serverOutputTail } from '../dist/runner/capture-server.js';
+import {
+  capturePlaywrightConfig,
+  captureServerRefusal,
+  leftAsConfiguredMarker,
+  serverOutputTail,
+} from '../dist/runner/capture-server.js';
 import { projectPlaywrightAsync } from './project-playwright.mjs';
 import { selectCaptureWorkers } from '../dist/capture-workers.js';
 import { missingSpecMessage, nonLinuxUploadWarning, playwrightMissingMessage } from '../dist/cli-errors.js';
@@ -465,6 +470,7 @@ const runCapture = async (label, extraEnv = {}) => {
   const cleanup = () => {
     if (wrapper) fs.rmSync(wrapper, { force: true });
     fs.rmSync(serverOutputFile, { force: true });
+    fs.rmSync(leftAsConfiguredMarker(serverOutputFile), { force: true });
   };
   process.once('SIGINT', cleanup);
   process.once('SIGTERM', cleanup);
@@ -491,8 +497,9 @@ const runCapture = async (label, extraEnv = {}) => {
           wrapper,
           `import imported from ${JSON.stringify(pathToFileURL(selectedConfig).href)};
 import { serverCoverageConfig } from ${JSON.stringify(new URL('./server-coverage.mjs', import.meta.url).href)};
-import { captureServerOutput } from ${JSON.stringify(new URL('../dist/runner/capture-server.js', import.meta.url).href)};
+import { captureServerOutput, markLeftAsConfigured } from ${JSON.stringify(new URL('../dist/runner/capture-server.js', import.meta.url).href)};
 const config = await (imported?.default ?? imported);
+if (config && typeof config === 'object' && config.webServer) markLeftAsConfigured(config.webServer, ${JSON.stringify(serverOutputFile)});
 const instrument = server => serverCoverageConfig(server, ${JSON.stringify(path.join(runDir, 'server-v8'))}, ${externalServer});
 export default config && typeof config === 'object' ? { ...config, webServer: config.webServer && captureServerOutput(Array.isArray(config.webServer)
   ? config.webServer.map(instrument)
